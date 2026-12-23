@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Gerät und Quelle auswählen",
+        "data": {"device_id": "Gerät", "name": "Name ohne Gerät", "source": "Ereignisquelle"},
+        "data_description": {"device_id": "Ein vorhandenes Gerät auswählen oder bei Trigger-Quellen leer lassen.", "name": "Nur für Trigger-Quellen ohne registriertes Gerät erforderlich.", "source": "Ereignisentitäten verwenden oder Home-Assistant-Trigger manuell zuordnen."}
+      },
+      "buttons": {
+        "title": "Tastenentitäten auswählen",
+        "description": "Die automatisch ermittelten Ereignisentitäten bestätigen. Jede ausgewählte Entität entspricht einer unabhängigen Taste.",
+        "data": {"buttons": "Tasten-Ereignisentitäten"}
+      },
+      "trigger_count": {
+        "title": "Anzahl der Tasten",
+        "description": "Anzahl der unabhängig zu konfigurierenden Tasten dieses Geräts.",
+        "data": {"button_count": "Anzahl der Tasten"}
+      },
+      "trigger_button": {
+        "title": "Taste {number} konfigurieren",
+        "description": "Mindestens einen Home-Assistant-Trigger zuordnen. Lange Tastendrücke benötigen einen Start- und möglichst auch einen End-Trigger.",
+        "data": {
+          "button_name": "Tastenname",
+          "single_press": "Trigger für einfachen Tastendruck",
+          "double_press": "Trigger für doppelten Tastendruck",
+          "triple_press": "Trigger für dreifachen Tastendruck",
+          "long_press_start": "Trigger für Beginn des langen Tastendrucks",
+          "long_press_end": "Trigger für Ende des langen Tastendrucks"
+        }
+      }
+    },
+    "error": {
+      "no_buttons": "Für dieses Gerät wurden keine aktivierten Ereignisentitäten gefunden. Alternativ die Trigger-Quelle wählen.",
+      "invalid_device": "Das ausgewählte Gerät existiert nicht mehr.",
+      "device_or_name_required": "Ein Gerät auswählen oder Trigger und einen Namen angeben.",
+      "invalid_buttons": "Mindestens eine verfügbare Ereignisentität des Geräts auswählen.",
+      "invalid_triggers": "Einen Tastennamen und mindestens einen gültigen, aktivierten Trigger angeben. Das Ereignis des Controllers selbst darf nicht als Trigger dienen."
+    },
+    "abort": {"already_configured": "Dieses Gerät ist bereits eingerichtet."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Geräte- und Tasteneinstellungen",
+        "data": {"timeout": "Sicherheits-Timeout (Sekunden)", "button": "Zu konfigurierende Taste"},
+        "data_description": {"timeout": "Maximale Dauer für alle Tasten, auch im Modus „Feste Anzahl“."}
+      },
+      "button": {
+        "title": "Taste konfigurieren",
+        "description": "Wiederholungseinstellungen für {button}.",
+        "data": {
+          "repeat_mode": "Wiederholungsmodus",
+          "interval": "Wiederholungsintervall (Millisekunden)",
+          "max_repeats": "Maximale Wiederholungen",
+          "button_name": "Tastenname",
+          "single_press": "Trigger für einfachen Tastendruck",
+          "double_press": "Trigger für doppelten Tastendruck",
+          "triple_press": "Trigger für dreifachen Tastendruck",
+          "long_press_start": "Trigger für Beginn des langen Tastendrucks",
+          "long_press_end": "Trigger für Ende des langen Tastendrucks"
+        },
+        "data_description": {
+          "max_repeats": "Wird bei „Feste Anzahl“ und „Bis zum Loslassen (begrenzt)“ verwendet."
+        }
+      }
+    }
+  },
+  "selector": {
+    "source": {"options": {"entity": "Ereignisentitäten", "trigger": "Home-Assistant-Trigger"}},
+    "repeat_mode": {
+      "options": {
+        "fixed": "Feste Anzahl",
+        "until_release": "Bis zum Loslassen",
+        "until_release_limited": "Bis zum Loslassen (begrenzt)"
+      }
+    }
+  }
+}

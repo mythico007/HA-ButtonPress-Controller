@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Select device and source",
+        "data": {"device_id": "Device", "name": "Name without device", "source": "Input source"},
+        "data_description": {"device_id": "Select an existing Home Assistant device, or leave empty when using triggers.", "name": "Required only for trigger sources without a registered device.", "source": "Use event entities or configure Home Assistant triggers manually."}
+      },
+      "buttons": {
+        "title": "Select button entities",
+        "description": "Confirm the automatically discovered event entities. Each selected entity represents one independent button.",
+        "data": {"buttons": "Button event entities"}
+      },
+      "trigger_count": {
+        "title": "Number of buttons",
+        "description": "Choose how many independent buttons to configure for this device.",
+        "data": {"button_count": "Number of buttons"}
+      },
+      "trigger_button": {
+        "title": "Configure button {number}",
+        "description": "Assign at least one Home Assistant trigger. Long-press repetition requires a separate long-press start trigger and preferably an end trigger.",
+        "data": {
+          "button_name": "Button name",
+          "single_press": "Single press triggers",
+          "double_press": "Double press triggers",
+          "triple_press": "Triple press triggers",
+          "long_press_start": "Long-press start triggers",
+          "long_press_end": "Long-press end triggers"
+        }
+      }
+    },
+    "error": {
+      "no_buttons": "No enabled event entities were found for this device. Choose the trigger source instead.",
+      "invalid_device": "The selected device no longer exists.",
+      "device_or_name_required": "Select a device, or choose triggers and provide a name.",
+      "invalid_buttons": "Select at least one of the device's available event entities.",
+      "invalid_triggers": "Enter a button name and at least one valid, enabled trigger. The controller's own event cannot be used as a trigger."
+    },
+    "abort": {"already_configured": "This device is already configured."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Device and button settings",
+        "data": {"timeout": "Safety timeout (seconds)", "button": "Button to configure"},
+        "data_description": {"timeout": "Maximum hold duration for all buttons, including fixed-count mode."}
+      },
+      "button": {
+        "title": "Configure button",
+        "description": "Repeat settings for {button}.",
+        "data": {
+          "repeat_mode": "Repeat mode",
+          "interval": "Repeat interval (milliseconds)",
+          "max_repeats": "Maximum repetitions",
+          "button_name": "Button name",
+          "single_press": "Single press triggers",
+          "double_press": "Double press triggers",
+          "triple_press": "Triple press triggers",
+          "long_press_start": "Long-press start triggers",
+          "long_press_end": "Long-press end triggers"
+        },
+        "data_description": {
+          "max_repeats": "Used in fixed count and until release (limited) modes."
+        }
+      }
+    }
+  },
+  "selector": {
+    "source": {"options": {"entity": "Event entities", "trigger": "Home Assistant triggers"}},
+    "repeat_mode": {
+      "options": {
+        "fixed": "Fixed count",
+        "until_release": "Until release",
+        "until_release_limited": "Until release (limited)"
+      }
+    }
+  }
+}

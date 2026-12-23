@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Button Press Controller card preview</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #e9f0ef; margin: 0; padding: 32px; }
+    main { max-width: 460px; margin: auto; }
+    ha-card { display: block; border-radius: 16px; box-shadow: 0 8px 28px #1a3e3924; }
+  </style>
+</head>
+<body>
+<main><button-press-controller-card></button-press-controller-card></main>
+<script src="../custom_components/button_press_controller/frontend/button-press-controller-card.js"></script>
+<script>
+  const buttons = {};
+  for (let i = 1; i <= 4; i++) {
+    buttons[`event.taste_${i}`] = {
+      state: i === 2 ? "HOLDING" : "IDLE", available: true,
+      last_event: i === 2 ? "long_press_start" : "single_press",
+      last_event_time: "2026-12-23T09:30:00+01:00", repeat_count: i === 2 ? 3 : 0,
+    };
+  }
+  const hass = {
+    language: "de",
+    states: Object.fromEntries(Object.keys(buttons).map((id, i) =>
+      [id, {attributes: {friendly_name: `Taste ${i + 1}`}}])),
+    connection: {
+      subscribeMessage: async (callback) => {
+        callback([{device_id: "example", name: "Wohnzimmer", connected: true, buttons}]);
+        return () => {};
+      },
+    },
+  };
+  const card = document.querySelector("button-press-controller-card");
+  card.setConfig({device_id: "example"});
+  card.hass = hass;
+</script>
+</body>
+</html>
