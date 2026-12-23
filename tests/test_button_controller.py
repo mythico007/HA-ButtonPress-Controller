@@ -7,6 +7,8 @@ import types
 import unittest
 from pathlib import Path
 
+from virtual_time import VirtualLoop
+
 package = types.ModuleType("bpc_test")
 package.__path__ = [
     str(
@@ -28,6 +30,8 @@ T4 = "2026-01-01T00:00:04+00:00"
 
 
 class ButtonTests(unittest.IsolatedAsyncioTestCase):
+    loop_factory = VirtualLoop
+
     def setUp(self):
         self.events = []
         self.buttons = []
@@ -73,44 +77,44 @@ class ButtonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(button.ignored_events, 1)
 
     async def test_fixed_count_and_release(self):
-        button = self.button(mode="fixed", interval=0.01, max_repeats=2, timeout=1)
+        button = self.button(mode="fixed", interval=0.05, max_repeats=2, timeout=1)
         button.process(T0, T1, "long_press")
-        await asyncio.sleep(0.06)
+        await asyncio.sleep(0.3)
         self.assertEqual(
             [e[1] for e in self.events],
             ["long_press_start", "long_press_repeat", "long_press_repeat"],
         )
         self.assertEqual(button.last_abort_reason, "max_repeats")
         button.process(T1, T2, "long_release")
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.15)
         self.assertEqual(self.events[-1], ("event.button", "long_press_end", 2))
         self.assertEqual(button.state, "IDLE")
 
     async def test_until_release_stops_and_count_is_not_limited(self):
         button = self.button(
-            mode="until_release", interval=0.01, max_repeats=1, timeout=1
+            mode="until_release", interval=0.05, max_repeats=1, timeout=1
         )
         button.process(T0, T1, "long_press")
 
         async def wait_for_repeats():
             while button.repeat_count <= 1:
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
 
         await asyncio.wait_for(wait_for_repeats(), timeout=0.8)
         button.process(T1, T2, "long_release")
         count = len(self.events)
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.15)
         self.assertEqual(len(self.events), count)
         self.assertGreater(self.events[-1][2], 1)
 
     async def test_limited_timeout_and_missing_release(self):
         button = self.button(
-            mode="until_release_limited", interval=0.01, max_repeats=100, timeout=0.04
+            mode="until_release_limited", interval=0.05, max_repeats=100, timeout=0.2
         )
         button.process(T0, T1, "long_press")
-        await asyncio.sleep(0.08)
+        await asyncio.sleep(0.4)
         count = len(self.events)
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(0.15)
         self.assertEqual(len(self.events), count)
         self.assertEqual(button.last_abort_reason, "timeout")
         self.assertEqual(button.state, "IDLE")
@@ -119,30 +123,30 @@ class ButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_limited_mode_respects_count(self):
         button = self.button(
-            mode="until_release_limited", interval=0.01, max_repeats=1, timeout=1
+            mode="until_release_limited", interval=0.05, max_repeats=1, timeout=1
         )
         button.process(T0, T1, "long_press")
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.25)
         self.assertEqual(button.repeat_count, 1)
         self.assertEqual(button.last_abort_reason, "max_repeats")
 
     async def test_simultaneous_buttons_are_independent(self):
-        first = self.button(mode="until_release", interval=0.01)
-        second = self.button(mode="until_release", interval=0.01)
+        first = self.button(mode="until_release", interval=0.05)
+        second = self.button(mode="until_release", interval=0.05)
         first.entity_id = "event.first"
         second.entity_id = "event.second"
         first.process(T0, T1, "long_press")
         second.process(T0, T1, "long_press")
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.2)
         first.process(T1, T2, "long_release")
         before = second.repeat_count
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.2)
         self.assertGreater(second.repeat_count, before)
         self.assertEqual(first.state, "IDLE")
         self.assertEqual(second.state, "HOLDING")
 
     async def test_reconnect_baseline_and_out_of_order(self):
-        button = self.button(mode="until_release", interval=0.01)
+        button = self.button(mode="until_release", interval=0.05)
         button.process(T0, T1, "long_press")
         button.process(T1, "unavailable", None)
         self.assertEqual(button.last_abort_reason, "connection_lost")
@@ -161,10 +165,10 @@ class ButtonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events[0][1], "single_press")
 
     async def test_new_press_cancels_hold(self):
-        button = self.button(mode="until_release", interval=0.01)
+        button = self.button(mode="until_release", interval=0.05)
         button.process(T0, T1, "long_press")
         button.process(T1, T2, "multi_press_1")
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.2)
         self.assertEqual(
             [e[1] for e in self.events], ["long_press_start", "single_press"]
         )

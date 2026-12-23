@@ -291,3 +291,31 @@ test("saved automation is only marked enabled when Home Assistant reports its ID
   card._hass.states["automation.test"].state = "off";
   assert.equal(card._automationActive(card._wizard.id), false);
 });
+
+test("card shows operating mode, last action result and non-entity sources", async () => {
+  const Card = setup();
+  const card = new Card();
+  let update;
+  card.setConfig({});
+  card.hass = {
+    language: "en",
+    states: { "event.a": { attributes: { friendly_name: "Entity" } } },
+    connection: { subscribeMessage: async (callback) => { update = callback; return () => {}; } },
+  };
+  update([{
+    device_id: "one", name: "Remote", connected: null, operating_mode: "event_only",
+    buttons: {
+      "event.a#up": { source_type: "entity", source_entity: "event.a", available: true, state: "IDLE",
+        last_action_result: "error: RuntimeError" },
+      button_1: { source_type: "zwave_js_event", label: "Scene 1", available: true, state: "IDLE",
+        last_action_result: "ok" },
+    },
+  }]);
+  await Promise.resolve();
+  const html = card.shadowRoot.innerHTML;
+  assert.match(html, /Event Only/);
+  assert.match(html, /Action failed/);
+  assert.match(html, /Action completed/);
+  assert.match(html, /data-entity="event\.a"/);
+  assert.equal((html.match(/data-entity=/g) || []).length, 1);
+});

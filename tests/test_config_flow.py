@@ -145,8 +145,15 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         result = await flow.async_step_trigger_button(
             {"button_name": "Right", "long_press_start": [{"platform": "device"}]}
         )
+        self.assertEqual(result["step_id"], "mode")
+        result = await flow.async_step_mode({})
         self.assertEqual(result["type"], "create_entry")
         self.assertEqual(result["data"]["buttons"], ["button_1", "button_2"])
+        self.assertEqual(result["data"]["source_protocol"], "trigger")
+        self.assertEqual(
+            result["options"],
+            {"operating_mode": "managed_actions", "publish_events": True},
+        )
         self.assertEqual(result["data"]["triggers"]["button_2"]["button_name"], "Right")
 
     async def test_virtual_trigger_source_without_registered_device(self):
@@ -159,6 +166,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         result = await flow.async_step_trigger_button(
             {"button_name": "A", "single_press": [{"platform": "state"}]}
         )
+        result = await flow.async_step_mode({})
         self.assertTrue(result["data"]["device_id"].startswith("virtual_"))
         self.assertEqual(result["title"], "Virtual")
         result = await flow.async_step_user({"source": "entity"})
@@ -171,6 +179,16 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         result = await flow.async_step_user({"device_id": "device", "source": "entity"})
         self.assertEqual(result["step_id"], "buttons")
         result = await flow.async_step_buttons({"buttons": ["event.zigbee"]})
+        self.assertEqual(result["step_id"], "mode")
+        result = await flow.async_step_mode(
+            {"operating_mode": "event_only", "publish_events": False}
+        )
+        self.assertEqual(result["errors"]["base"], "nothing_enabled")
+        result = await flow.async_step_mode(
+            {"operating_mode": "event_only", "publish_events": True}
+        )
+        self.assertEqual(result["options"]["operating_mode"], "event_only")
+        self.assertEqual(result["data"]["source_protocol"], "zha")
         self.assertEqual(result["data"]["buttons"], ["event.zigbee"])
         self.assertFalse(
             await module._validate_triggers(
@@ -289,142 +307,171 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["step_id"], "button")
         self.assertEqual(result["description_placeholders"]["button"], "01 · event.one")
 
-    async def test_configure_and_remove_direct_light_without_losing_other_bindings(
-        self,
-    ):
+    def predefined_flow(self, existing=None, options=None):
         module = load_flow()
         flow = module.ButtonPressOptionsFlow()
+        known = {"light.room", "switch.fan", "scene.movie", "script.night"}
         flow.hass = types.SimpleNamespace(
-            states=types.SimpleNamespace(
-                get=lambda entity_id: object() if entity_id == "light.test" else None
-            )
+            states=types.SimpleNamespace(get=lambda e: object() if e in known else None)
+        )
+        flow._button_id = "event.one"
+        flow._pending_options = {"action_bindings": existing or {}, **(options or {})}
+        return flow
+
+    async def test_predefined_light_brightness_flow_shows_relevant_parameters(self):
+        flow = self.predefined_flow()
+        result = await flow.async_step_predefined(
+            {"gesture": "long_press_repeat", "kind": "light"}
+        )
+        self.assertEqual(result["step_id"], "predefined_target")
+        result = await flow.async_step_predefined_target(
+            {"entity_id": "switch.fan", "action": "increase_brightness"}
+        )
+        self.assertEqual(result["errors"]["base"], "invalid_entity")
+        result = await flow.async_step_predefined_target(
+            {"entity_id": "light.room", "action": "increase_brightness"}
+        )
+        self.assertEqual(result["step_id"], "predefined_params")
+        self.assertEqual(set(result["data_schema"]), {"brightness_step", "transition"})
+        result = await flow.async_step_predefined_params({"brightness_step": 5})
+        self.assertEqual(
+            result["data"]["action_bindings"]["event.one"]["long_press_repeat"],
+            [
+                {
+                    "action": "light.turn_on",
+                    "target": {"entity_id": "light.room"},
+                    "data": {"brightness_step_pct": 5},
+                }
+            ],
+        )
+
+    async def test_predefined_requires_confirmation_before_overwriting(self):
+        flow = self.predefined_flow({"event.one": {"double_press": [{"x": 1}]}})
+        result = await flow.async_step_predefined(
+            {"gesture": "double_press", "kind": "scene"}
+        )
+        self.assertEqual(result["errors"]["base"], "confirm_overwrite")
+        self.assertIn("double press", result["description_placeholders"]["summary"])
+        result = await flow.async_step_predefined(
+            {"gesture": "double_press", "kind": "scene", "confirm_overwrite": True}
+        )
+        self.assertEqual(result["step_id"], "predefined_target")
+
+    async def test_assignments_can_be_copied_and_reset(self):
+        flow = self.predefined_flow(
+            {
+                "event.two": {
+                    "single_press": [
+                        {
+                            "action": "light.toggle",
+                            "target": {"entity_id": "light.room"},
+                        }
+                    ]
+                }
+            }
         )
         flow.config_entry = types.SimpleNamespace(
-            data={"device_id": "device", "buttons": ["event.one", "event.two"]},
-            options={
-                "light_bindings": {
-                    "event.two": {
-                        "single_press": {"action": "turn_on", "light": "light.other"}
-                    }
-                }
-            },
+            data={"device_id": "device", "buttons": ["event.one", "event.two"]}
         )
-        await flow.async_step_init({"timeout": 30, "button": "event.one"})
-        result = await flow.async_step_button(
-            {
-                "repeat_mode": "fixed",
-                "interval": 500,
-                "max_repeats": 3,
-                "configure_light": True,
-            }
+        form = await flow.async_step_assignments()
+        self.assertEqual(form["description_placeholders"]["summary"], "—")
+        result = await flow.async_step_assignments(
+            {"operation": "copy_from", "source_button": "event.one"}
         )
-        self.assertEqual(result["step_id"], "light_gesture")
-        result = await flow.async_step_light_gesture({"gesture": "long_press_start"})
-        self.assertEqual(result["step_id"], "light_action")
-        result = await flow.async_step_light_action({"action": "dim_up"})
-        self.assertEqual(result["errors"]["base"], "invalid_light")
-        result = await flow.async_step_light_action(
-            {"action": "dim_up", "light": "light.test"}
+        self.assertEqual(result["errors"]["base"], "nothing_to_copy")
+        result = await flow.async_step_assignments(
+            {"operation": "copy_from", "source_button": "event.two"}
         )
-        options = result["data"]
-        self.assertEqual(
-            options["light_bindings"]["event.one"]["long_press_start"],
-            {"action": "dim_up", "light": "light.test"},
+        copied = result["data"]["action_bindings"]["event.one"]["single_press"]
+        self.assertEqual(copied[0]["action"], "light.toggle")
+        flow._pending_options = result["data"]
+        form = await flow.async_step_assignments()
+        self.assertIn(
+            "light.toggle → light.room", form["description_placeholders"]["summary"]
         )
-        self.assertIn("event.two", options["light_bindings"])
-        flow.config_entry.options = options
-        await flow.async_step_init({"timeout": 30, "button": "event.one"})
-        await flow.async_step_button(
-            {
-                "repeat_mode": "fixed",
-                "interval": 500,
-                "max_repeats": 3,
-                "configure_light": True,
-            }
-        )
-        await flow.async_step_light_gesture({"gesture": "long_press_start"})
-        result = await flow.async_step_light_action({"action": "none"})
-        self.assertNotIn("event.one", result["data"]["light_bindings"])
-        self.assertIn("event.two", result["data"]["light_bindings"])
+        result = await flow.async_step_assignments({"operation": "reset"})
+        self.assertNotIn("event.one", result["data"]["action_bindings"])
+        self.assertIn("event.two", result["data"]["action_bindings"])
 
-    async def test_light_parameters_and_actions_are_independently_configurable(self):
+    async def test_predefined_scene_script_switch_and_removal(self):
+        flow = self.predefined_flow({"event.one": {"double_press": [{"x": 1}]}})
+        confirm = {}
+        for kind, entity, service in (
+            ("scene", "scene.movie", "scene.turn_on"),
+            ("script", "script.night", "script.turn_on"),
+        ):
+            await flow.async_step_predefined(
+                {"gesture": "single_press", "kind": kind, **confirm}
+            )
+            result = await flow.async_step_predefined_target({"entity_id": entity})
+            self.assertEqual(
+                result["data"]["action_bindings"]["event.one"]["single_press"][0][
+                    "action"
+                ],
+                service,
+            )
+            confirm = {"confirm_overwrite": True}
+        await flow.async_step_predefined(
+            {"gesture": "single_press", "kind": "switch", "confirm_overwrite": True}
+        )
+        result = await flow.async_step_predefined_target(
+            {"entity_id": "switch.fan", "action": "toggle"}
+        )
+        bindings = result["data"]["action_bindings"]["event.one"]
+        self.assertEqual(bindings["single_press"][0]["action"], "switch.toggle")
+        self.assertIn("double_press", bindings)
+        result = await flow.async_step_predefined(
+            {"gesture": "single_press", "kind": "none"}
+        )
+        self.assertNotIn("single_press", result["data"]["action_bindings"]["event.one"])
+
+    async def test_options_store_operating_mode_and_reject_inconsistent_choice(self):
         module = load_flow()
         flow = module.ButtonPressOptionsFlow()
-        flow.hass = types.SimpleNamespace(
-            states=types.SimpleNamespace(get=lambda entity_id: object())
-        )
+        flow.hass = object()
         flow.config_entry = types.SimpleNamespace(
             data={"device_id": "device", "buttons": ["event.one"]}, options={}
         )
-        await flow.async_step_init({"timeout": 30, "button": "event.one"})
-        settings = {"repeat_mode": "fixed", "interval": 500, "max_repeats": 3}
-        await flow.async_step_button({**settings, "configure_light": True})
-        await flow.async_step_light_gesture({"gesture": "single_press"})
-        result = await flow.async_step_light_action(
-            {"action": "turn_on", "light": "light.test", "configure_parameters": True}
-        )
-        self.assertEqual(result["step_id"], "light_parameters")
-        result = await flow.async_step_light_parameters(
-            {"color_mode": "rgb_color", "brightness_pct": 45, "rgb_color": [1, 2, 3]}
-        )
-        self.assertEqual(
-            result["data"]["light_bindings"]["event.one"]["single_press"]["light_data"],
-            {"brightness_pct": 45, "rgb_color": [1, 2, 3]},
-        )
-        flow.config_entry.options = result["data"]
-        await flow.async_step_init({"timeout": 30, "button": "event.one"})
-        await flow.async_step_button({**settings, "configure_actions": True})
-        await flow.async_step_actions_gesture({"gesture": "long_press_repeat"})
-        result = await flow.async_step_actions({"actions": [{"bad": True}]})
-        self.assertEqual(result["errors"]["base"], "invalid_actions")
-        actions = [{"action": "scene.turn_on", "target": {"entity_id": "scene.room"}}]
-        result = await flow.async_step_actions({"actions": actions})
-        self.assertEqual(
-            result["data"]["action_bindings"]["event.one"]["long_press_repeat"], actions
-        )
-        self.assertIn("single_press", result["data"]["light_bindings"]["event.one"])
-        flow.config_entry.options = result["data"]
-        await flow.async_step_init({"timeout": 30, "button": "event.one"})
-        await flow.async_step_button({**settings, "configure_actions": True})
-        await flow.async_step_actions_gesture({"gesture": "long_press_repeat"})
-        result = await flow.async_step_actions({"actions": []})
-        self.assertEqual(result["data"]["action_bindings"], {})
-        self.assertIn("event.one", result["data"]["light_bindings"])
-
-    async def test_light_parameter_color_switch_and_reset(self):
-        module = load_flow()
-        flow = module.ButtonPressOptionsFlow()
-        flow._button_id = "event.one"
-        flow._gesture = "single_press"
-        flow._pending_options = {
-            "light_bindings": {
-                "event.one": {
-                    "single_press": {
-                        "action": "turn_on",
-                        "light": "light.test",
-                        "light_data": {"rgb_color": [10, 20, 30], "brightness_pct": 25},
-                    }
-                }
-            }
-        }
-        result = await flow.async_step_light_parameters(
-            {"color_mode": "color_temp_kelvin"}
-        )
-        self.assertEqual(result["errors"]["base"], "color_value_required")
-        result = await flow.async_step_light_parameters(
+        result = await flow.async_step_init(
             {
-                "color_mode": "color_temp_kelvin",
-                "rgb_color": [10, 20, 30],
-                "color_temp_kelvin": 3000,
-                "brightness_pct": 25,
+                "timeout": 30,
+                "button": "event.one",
+                "operating_mode": "event_only",
+                "publish_events": False,
             }
         )
-        self.assertEqual(
-            result["data"]["light_bindings"]["event.one"]["single_press"]["light_data"],
-            {"color_temp_kelvin": 3000, "brightness_pct": 25},
+        self.assertEqual(result["errors"]["base"], "nothing_enabled")
+        result = await flow.async_step_init(
+            {
+                "timeout": 30,
+                "button": "event.one",
+                "operating_mode": "event_only",
+                "publish_events": True,
+            }
         )
-        result = await flow.async_step_light_parameters({"clear_parameters": True})
-        self.assertEqual(
-            result["data"]["light_bindings"]["event.one"]["single_press"]["light_data"],
-            {},
+        self.assertEqual(result["step_id"], "button")
+        result = await flow.async_step_button(
+            {"repeat_mode": "fixed", "interval": 500, "max_repeats": 3}
         )
+        self.assertEqual(result["data"]["operating_mode"], "event_only")
+        self.assertTrue(result["data"]["publish_events"])
+
+    async def test_zwave_and_zha_sources_use_button_count_and_check_device(self):
+        module = load_flow()
+        flow = module.ButtonPressConfigFlow()
+        flow.hass = object()
+        result = await flow.async_step_user(
+            {"device_id": "device", "source": "zwave_js_event"}
+        )
+        self.assertEqual(result["step_id"], "button_count")
+        result = await flow.async_step_button_count({"button_count": 3})
+        self.assertEqual(result["step_id"], "mode")
+        result = await flow.async_step_mode({})
+        self.assertEqual(
+            result["data"]["buttons"], ["button_1", "button_2", "button_3"]
+        )
+        self.assertEqual(result["data"]["source_protocol"], "zwave_js")
+        zigbee = types.SimpleNamespace(identifiers={("zha", "00:11")})
+        self.assertTrue(module._provides(zigbee, "zha_event"))
+        self.assertFalse(module._provides(zigbee, "zwave_js_event"))
+        self.assertFalse(module._provides(None, "zha_event"))

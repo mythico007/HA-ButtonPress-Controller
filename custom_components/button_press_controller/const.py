@@ -1,6 +1,7 @@
 """Constants for Button Press Controller."""
 
 DOMAIN = "button_press_controller"
+CONFIG_VERSION = 3
 EVENT_TYPE = f"{DOMAIN}_event"
 CONF_BUTTONS = "buttons"
 CONF_DEVICE_ID = "device_id"
@@ -14,21 +15,18 @@ CONF_BUTTON_COUNT = "button_count"
 CONF_BUTTON_NAME = "button_name"
 CONF_NAME = "name"
 CONF_LIGHT_BINDINGS = "light_bindings"
-CONF_LIGHT = "light"
 CONF_ACTION = "action"
 CONF_GESTURE = "gesture"
 CONF_ACTION_BINDINGS = "action_bindings"
 CONF_ACTIONS = "actions"
-CONF_LIGHT_DATA = "light_data"
-LIGHT_GESTURES = (
+_GESTURES = (
     "single_press",
     "double_press",
     "triple_press",
     "long_press_start",
     "long_press_end",
 )
-ACTION_GESTURES = (*LIGHT_GESTURES[:4], "long_press_repeat", "long_press_end")
-LIGHT_ACTIONS = ("none", "toggle", "turn_on", "turn_off", "dim_up", "dim_down")
+ACTION_GESTURES = (*_GESTURES[:4], "long_press_repeat", "long_press_end")
 SOURCE_ENTITY = "entity"
 SOURCE_TRIGGER = "trigger"
 TRIGGER_EVENTS = (
@@ -38,6 +36,16 @@ TRIGGER_EVENTS = (
     "long_press_start",
     "long_press_end",
 )
+CONF_OPERATING_MODE = "operating_mode"
+CONF_PUBLISH_EVENTS = "publish_events"
+CONF_SOURCE_PROTOCOL = "source_protocol"
+MODE_MANAGED = "managed_actions"
+MODE_EVENT_ONLY = "event_only"
+OPERATING_MODES = (MODE_MANAGED, MODE_EVENT_ONLY)
+DEFAULT_OPERATING_MODE = MODE_MANAGED
+DEFAULT_PUBLISH_EVENTS = True
+PROTOCOL_UNKNOWN = "unknown"
+PROTOCOL_TRIGGER = "trigger"
 DEFAULT_TIMEOUT = 60
 DEFAULT_INTERVAL = 500
 DEFAULT_MAX_REPEATS = 20
@@ -54,4 +62,13 @@ EVENT_MAP = {
     "triple_press": "triple_press",
     "long_press_start": "long_press_start",
     "long_press_end": "long_press_end",
+    # Zigbee2MQTT event entities and common ZHA command names
+    "single": "single_press",
+    "double": "double_press",
+    "triple": "triple_press",
+    "hold": "long_press_start",
+    "release": "long_press_end",
 }
+SOURCE_ZHA = "zha_event"
+SOURCE_ZWAVE = "zwave_js_event"
+EVENT_BUS_SOURCES = (SOURCE_ZHA, SOURCE_ZWAVE)

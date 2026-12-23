@@ -16,6 +16,11 @@
         "description": "Choose how many independent buttons to configure for this device.",
         "data": {"button_count": "Number of buttons"}
       },
+      "button_count": {
+        "title": "Number of buttons",
+        "description": "Choose how many buttons the device has. Z-Wave JS Central Scene numbers (Scene 001, 002, …) and ZHA command prefixes such as `2_single` or the endpoint ID map to button 1, 2, …. Unsupported events are ignored; use trigger mapping for those.",
+        "data": {"button_count": "Number of buttons"}
+      },
       "trigger_button": {
         "title": "Configure button {number}",
         "description": "Assign at least one Home Assistant trigger. Long-press repetition requires a separate long-press start trigger and preferably an end trigger.",
@@ -27,10 +32,18 @@
           "long_press_start": "Long-press start triggers",
           "long_press_end": "Long-press end triggers"
         }
+      },
+      "mode": {
+        "title": "Operating mode",
+        "description": "Managed Actions runs the actions you configure for each button event. Event Only never runs actions and only publishes events for your own automations. If you configure Managed Actions and an external automation for the same event, the action can run twice.",
+        "data": {"operating_mode": "Operating mode", "publish_events": "Publish events on the event bus"}
       }
     },
     "error": {
+      "invalid_mode": "Select a valid operating mode.",
+      "nothing_enabled": "Event Only mode requires event publication.",
       "no_buttons": "No enabled event entities were found for this device. Choose the trigger source instead.",
+      "wrong_device_source": "Select a registered device of the chosen integration (ZHA or Z-Wave JS).",
       "invalid_device": "The selected device no longer exists.",
       "device_or_name_required": "Select a device, or choose triggers and provide a name.",
       "invalid_buttons": "Select at least one of the device's available event entities.",
@@ -43,8 +56,8 @@
       "init": {
         "title": "Device and button settings",
         "description": "{layout}\n\nThis symbolic overview shows up to 32 buttons in controller order, not their physical positions. Select a button below, or press exactly one button, enable detection and continue. The detected button will appear in the selection for confirmation. Pressing a button may run existing automations.",
-        "data": {"timeout": "Safety timeout (seconds)", "button": "Button to configure", "detect_button": "Detect the pressed button"},
-        "data_description": {"timeout": "Maximum hold duration for all buttons, including fixed-count mode."}
+        "data": {"timeout": "Safety timeout (seconds)", "button": "Button to configure", "detect_button": "Detect the pressed button", "operating_mode": "Operating mode", "publish_events": "Publish events on the event bus"},
+        "data_description": {"timeout": "Maximum hold duration for all buttons, including fixed-count mode.", "operating_mode": "Event Only disables all configured actions.", "publish_events": "Do not run a Managed Action and an external automation for the same event, or the action runs twice."}
       },
       "button": {
         "title": "Configure button",
@@ -53,8 +66,9 @@
           "repeat_mode": "Repeat mode",
           "interval": "Repeat interval (milliseconds)",
           "max_repeats": "Maximum repetitions",
-          "configure_light": "Add or edit direct light control",
+          "manage_assignments": "Show, copy or reset this button's assignments",
           "configure_actions": "Add or edit an action sequence",
+          "configure_predefined": "Add or edit a predefined action (light, switch, scene, script)",
           "button_name": "Button name",
           "single_press": "Single press triggers",
           "double_press": "Double press triggers",
@@ -66,22 +80,6 @@
           "max_repeats": "Used in fixed count and until release (limited) modes."
         }
       },
-      "light_gesture": {
-        "title": "Select a button gesture",
-        "description": "Choose the gesture to add, change, or remove a direct light action. Other gestures remain unchanged.",
-        "data": {"gesture": "Gesture"}
-      },
-      "light_action": {
-        "title": "Configure direct light control",
-        "description": "The integration controls the selected light directly. Dimming on long-press start repeats according to the button settings; a light must support dimming. Select None to remove this gesture's action. Disable any existing automation for the same action to avoid duplicate execution.",
-        "data": {"action": "Light action", "light": "Light", "configure_parameters": "Set brightness, color, or other turn-on parameters"},
-        "data_description": {"configure_parameters": "Available for Turn on and Toggle. Leave unchecked to retain existing parameters."}
-      },
-      "light_parameters": {
-        "title": "Light turn-on parameters",
-        "description": "Choose a color mode and provide its value. Other fields are optional. The light must support the selected options. To remove saved values, clear all parameters and configure any desired values again.",
-        "data": {"color_mode": "Color mode", "brightness_pct": "Brightness (%)", "rgb_color": "Color", "color_temp_kelvin": "Color temperature (K)", "transition": "Transition (seconds)", "effect": "Effect name", "clear_parameters": "Clear all parameters"}
-      },
       "actions_gesture": {
         "title": "Select a gesture for actions",
         "description": "Choose a gesture. Hold start, repeat and release have separate action sequences.",
@@ -89,30 +87,55 @@
       },
       "actions": {
         "title": "Configure actions",
-        "description": "Use Home Assistant's action editor to create a sequence. Clear the sequence to remove it. Direct light control and existing automations run independently and may duplicate actions. Repeated hold actions are skipped while a previous hold action is still running; release cancels the running hold action.",
+        "description": "Use Home Assistant's action editor to create a sequence. Clear the sequence to remove it. Existing automations run independently and may duplicate actions. A repeat waits until the previous hold action has finished; release cancels the running hold action.",
         "data": {"actions": "Action sequence"}
+      },
+      "predefined": {
+        "title": "Predefined action",
+        "description": "Current assignments of this button:\n\n{summary}\n\nChoose a gesture and the kind of action. The action replaces the sequence stored for this gesture, so enable Overwrite when one exists; it is saved as a standard Home Assistant action sequence that you can refine under Action sequence. Select None to remove it. For several actions in order, use a script or the action sequence editor.",
+        "data": {"gesture": "Gesture", "kind": "Kind of action", "confirm_overwrite": "Overwrite the existing sequence for this gesture"}
+      },
+      "assignments": {
+        "title": "Button assignments",
+        "description": "Actions assigned to this button:\n\n{summary}\n\nYou can also copy all assignments from another button (replacing the current ones) or reset them.",
+        "data": {"operation": "Operation", "source_button": "Copy from button"}
+      },
+      "predefined_target": {
+        "title": "Select target",
+        "description": "Choose the entity and, for lights and switches, the action.",
+        "data": {"entity_id": "Entity", "action": "Action"}
+      },
+      "predefined_params": {
+        "title": "Light parameters",
+        "description": "Only the parameters relevant for the chosen action are shown. The light must support them.",
+        "data": {"brightness_pct": "Brightness (%)", "brightness_step": "Brightness step (%)", "color_temp_kelvin": "Color temperature (K)", "transition": "Transition (seconds)"}
       }
     },
     "error": {
+      "invalid_entity": "Select an existing entity of the chosen kind.",
+      "confirm_overwrite": "This gesture already has actions. Enable Overwrite to replace them.",
+      "nothing_to_copy": "Select another button that has assignments.",
+      "invalid_operation": "Select a valid operation.",
+      "invalid_action_kind": "Select a valid kind of action.",
+      "parameter_required": "Enter all required parameters.",
+      "invalid_mode": "Select a valid operating mode.",
+      "nothing_enabled": "Event Only mode requires event publication.",
       "select_button": "Select a button or enable button detection.",
       "button_detection_unavailable": "Button detection is unavailable or the controller was reloaded. Try again or select a button manually.",
       "no_button_detected": "No button press was detected. Press a button and try again.",
       "multiple_buttons_detected": "More than one button was pressed. Press only the desired button and try again.",
-      "invalid_light_action": "Select a valid light action.",
-      "invalid_light": "Select an existing light entity.",
-      "choose_one_configuration": "Select either light control or an action sequence, not both.",
-      "parameters_not_available": "Light parameters are available only for Turn on and Toggle.",
-      "invalid_color_mode": "Select a valid color mode.",
-      "color_value_required": "Enter a value for the selected color mode.",
+      "choose_one_configuration": "Select only one configuration option at a time.",
       "invalid_gesture": "Select a valid gesture.",
       "invalid_actions": "Enter a valid Home Assistant action sequence."
     }
   },
   "selector": {
-    "source": {"options": {"entity": "Event entities", "trigger": "Home Assistant triggers"}},
+    "source": {"options": {"entity": "Event entities (Matter, Zigbee2MQTT, …)", "trigger": "Home Assistant triggers", "zha_event": "ZHA events (zha_event)", "zwave_js_event": "Z-Wave JS Central Scene"}},
     "gesture": {"options": {"single_press": "Single press", "double_press": "Double press", "triple_press": "Triple press", "long_press_start": "Long press", "long_press_repeat": "Long-press repeat", "long_press_end": "Release"}},
-    "light_action": {"options": {"none": "None", "toggle": "Toggle", "turn_on": "Turn on", "turn_off": "Turn off", "dim_up": "Dim up (+10%)", "dim_down": "Dim down (−10%)"}},
-    "color_mode": {"options": {"none": "No color setting", "rgb_color": "Color", "color_temp_kelvin": "Color temperature"}},
+    "assignment_operation": {"options": {"none": "Keep", "reset": "Reset all assignments", "copy_from": "Copy from another button"}},
+    "operating_mode": {"options": {"managed_actions": "Managed Actions", "event_only": "Event Only"}},
+    "predefined_kind": {"options": {"none": "None (remove)", "light": "Light", "switch": "Switch", "scene": "Activate scene", "script": "Run script"}},
+    "predefined_action": {"options": {"turn_on": "Turn on", "turn_off": "Turn off", "toggle": "Toggle", "set_brightness": "Set brightness", "increase_brightness": "Increase brightness", "decrease_brightness": "Decrease brightness", "set_color_temp": "Set color temperature"}},
     "repeat_mode": {
       "options": {
         "fixed": "Fixed count",

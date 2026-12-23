@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -32,11 +32,13 @@ class Button:
         settings: Settings,
         emit: Callable[[str, str, int], None],
         changed: Callable[[], None] | None = None,
+        pending: Callable[[str], Iterable[asyncio.Future]] | None = None,
     ) -> None:
         self.entity_id = entity_id
         self.settings = settings
         self.emit = emit
         self.changed = changed or (lambda: None)
+        self.pending = pending or (lambda _entity_id: ())
         self.state = "IDLE"
         self.last_event = None
         self.last_event_time = None
@@ -187,6 +189,12 @@ class Button:
                 self.repeat_count += 1
                 self.emit(self.entity_id, "long_press_repeat", self.repeat_count)
                 self.changed()
+                # The interval is measured from completion of the previous action.
+                running = [
+                    task for task in self.pending(self.entity_id) if not task.done()
+                ]
+                if running:
+                    await asyncio.wait(running, timeout=max(deadline - loop.time(), 0))
         except asyncio.CancelledError:
             raise
         except Exception:

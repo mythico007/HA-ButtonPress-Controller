@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
-from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial
 
@@ -15,38 +13,49 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event
 
+from .actions import ActionDispatcher, convert_light_bindings
+from .adapters import zha_event, zwave_notification
 from .button_controller import Button, Settings
 from .const import (
-    ACTION_GESTURES,
-    CONF_ACTION,
     CONF_ACTION_BINDINGS,
     CONF_BUTTONS,
     CONF_DEVICE_ID,
     CONF_INTERVAL,
-    CONF_LIGHT,
     CONF_LIGHT_BINDINGS,
-    CONF_LIGHT_DATA,
     CONF_MAX_REPEATS,
+    CONF_OPERATING_MODE,
+    CONF_PUBLISH_EVENTS,
     CONF_REPEAT_MODE,
     CONF_SOURCE,
+    CONF_SOURCE_PROTOCOL,
     CONF_TIMEOUT,
     CONF_TRIGGERS,
+    CONFIG_VERSION,
     DEFAULT_INTERVAL,
     DEFAULT_MAX_REPEATS,
     DEFAULT_MODE,
+    DEFAULT_OPERATING_MODE,
+    DEFAULT_PUBLISH_EVENTS,
     DEFAULT_TIMEOUT,
     DOMAIN,
+    EVENT_BUS_SOURCES,
     EVENT_TYPE,
+    MODE_MANAGED,
+    OPERATING_MODES,
+    PROTOCOL_TRIGGER,
+    PROTOCOL_UNKNOWN,
     SOURCE_ENTITY,
     SOURCE_TRIGGER,
+    SOURCE_ZHA,
     TRIGGER_EVENTS,
 )
 from .lovelace_resource import get_resource_manager
 
 SIGNAL_UPDATE = f"{DOMAIN}_update"
 _LOGGER = logging.getLogger(__name__)
-_MAX_QUEUED_LIGHT_ACTIONS = 16
 _MAX_ACTION_TASKS = 64
+_DUPLICATE_WINDOW = 0.05
+_MIN_HOLD_SILENCE = 1.0
 
 
 class Controller:
@@ -61,31 +70,59 @@ class Controller:
         self.source = entry.data.get(CONF_SOURCE, SOURCE_ENTITY)
         self._active = False
         options = entry.options
-        self._light_bindings = options.get(CONF_LIGHT_BINDINGS, {})
-        if not isinstance(self._light_bindings, dict):
-            _LOGGER.error("Invalid direct light bindings in %s", entry.title)
-            self._light_bindings = {}
-        self._light_queues: dict[str, deque] = {}
-        self._light_tasks: dict[str, asyncio.Task] = {}
-        self._hold_sequences: dict[str, int] = {}
-        self._scripts = {}
-        self._action_tasks: set[asyncio.Task] = set()
-        self._hold_action_tasks: dict[str, asyncio.Task] = {}
+
+        self.dispatcher = ActionDispatcher(hass, entry.title)
+        self._store = None
+        self._last_bus: dict[str, tuple[str, float]] = {}
+        self._hold_last: dict[str, float] = {}
+        self._hold_interval: dict[str, float] = {}
+        self._hold_watchdogs: dict[str, asyncio.TimerHandle] = {}
+        self.operating_mode = options.get(CONF_OPERATING_MODE, DEFAULT_OPERATING_MODE)
+        if self.operating_mode not in OPERATING_MODES:
+            _LOGGER.error("Invalid operating mode in %s", entry.title)
+            self.operating_mode = DEFAULT_OPERATING_MODE
+        self.publish_events = bool(
+            options.get(CONF_PUBLISH_EVENTS, DEFAULT_PUBLISH_EVENTS)
+        )
+        self.source_protocol = entry.data.get(
+            CONF_SOURCE_PROTOCOL,
+            PROTOCOL_TRIGGER
+            if entry.data.get(CONF_SOURCE) == SOURCE_TRIGGER
+            else PROTOCOL_UNKNOWN,
+        )
         for entity_id in entry.data[CONF_BUTTONS]:
-            config = options.get(CONF_BUTTONS, {}).get(entity_id, {})
-            settings = Settings(
-                mode=config.get(CONF_REPEAT_MODE, DEFAULT_MODE),
-                interval=config.get(CONF_INTERVAL, DEFAULT_INTERVAL) / 1000,
-                max_repeats=config.get(CONF_MAX_REPEATS, DEFAULT_MAX_REPEATS),
-                timeout=options.get(CONF_TIMEOUT, DEFAULT_TIMEOUT),
-            )
-            button = Button(entity_id, settings, self.emit, self.changed)
-            if self.source == SOURCE_ENTITY:
-                state = hass.states.get(entity_id)
-                button.baseline(state.state if state else None)
-            else:
-                button.available = True
-            self.buttons[entity_id] = button
+            self._add_button(entity_id)
+        for key in self._saved_button_ids():
+            base = key.split("#", 1)[0]
+            if "#" in key and base in self.buttons and key not in self.buttons:
+                self._add_button(key)
+
+    def _saved_button_ids(self) -> set[str]:
+        options = self.entry.options
+        found: set[str] = set(options.get(CONF_BUTTONS, {}))
+        bindings = options.get(CONF_ACTION_BINDINGS, {})
+        if isinstance(bindings, dict):
+            found.update(key for key in bindings if isinstance(key, str))
+        return found
+
+    def _add_button(self, key: str) -> Button:
+        """Create a button state machine; ``entity#sub`` keys share one entity."""
+        options = self.entry.options
+        config = options.get(CONF_BUTTONS, {}).get(key, {})
+        settings = Settings(
+            mode=config.get(CONF_REPEAT_MODE, DEFAULT_MODE),
+            interval=config.get(CONF_INTERVAL, DEFAULT_INTERVAL) / 1000,
+            max_repeats=config.get(CONF_MAX_REPEATS, DEFAULT_MAX_REPEATS),
+            timeout=options.get(CONF_TIMEOUT, DEFAULT_TIMEOUT),
+        )
+        button = Button(key, settings, self.emit, self.changed, self.pending_tasks)
+        if self.source == SOURCE_ENTITY:
+            state = self.hass.states.get(key.split("#", 1)[0])
+            button.baseline(state.state if state else None)
+        else:
+            button.available = True
+        self.buttons[key] = button
+        return button
 
     @callback
     def changed(self) -> None:
@@ -99,183 +136,54 @@ class Controller:
             "button_id": entity_id,
             "event_type": event_type,
             "timestamp": datetime.now(UTC).isoformat(),
+            "source_protocol": self.source_protocol,
             "sequence_number": self.sequence,
             "repeat_count": count,
         }
-        self.hass.bus.async_fire(EVENT_TYPE, event_data)
-        if event_type == "long_press_start":
-            self._hold_sequences[entity_id] = self.sequence
-        elif event_type == "long_press_end":
-            self._hold_sequences.pop(entity_id, None)
-        self._queue_light_action(entity_id, event_type)
-        self._run_configured_action(entity_id, event_type, event_data)
+        if self.publish_events:
+            self.hass.bus.async_fire(EVENT_TYPE, event_data)
+        if self.operating_mode == MODE_MANAGED and self._active:
+            self.dispatcher.dispatch(entity_id, event_type, event_data)
+
+    def pending_tasks(self, button_id: str) -> list[asyncio.Task]:
+        """Unfinished action tasks of a button, used to pace long-press repeats."""
+        tasks = []
+        task = self.dispatcher.pending(button_id)
+        if task is not None:
+            tasks.append(task)
+
+        return tasks
 
     async def async_prepare_actions(self) -> None:
         """Validate saved sequences and prepare Home Assistant script runners."""
-        bindings = self.entry.options.get(CONF_ACTION_BINDINGS, {})
-        if not bindings:
-            return
-        import voluptuous as vol
-        from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
-        from homeassistant.helpers import config_validation as cv
-        from homeassistant.helpers.script import Script, async_validate_actions_config
-
-        if not isinstance(bindings, dict):
-            raise ConfigEntryNotReady("Invalid action bindings")
-        for button_id, gestures in bindings.items():
-            if button_id not in self.buttons or not isinstance(gestures, dict):
-                raise ConfigEntryNotReady(f"Invalid action bindings for {button_id}")
-            for gesture, actions in gestures.items():
-                if gesture not in ACTION_GESTURES:
-                    raise ConfigEntryNotReady(f"Invalid action gesture {gesture}")
-                try:
-                    validated = await async_validate_actions_config(
-                        self.hass, cv.SCRIPT_SCHEMA(deepcopy(actions))
-                    )
-                except (vol.Invalid, HomeAssistantError, ValueError) as err:
-                    raise ConfigEntryNotReady(
-                        f"Invalid actions for {button_id} / {gesture}: {err}"
-                    ) from err
-                if validated:
-                    self._scripts[(button_id, gesture)] = Script(
-                        self.hass,
-                        validated,
-                        f"{self.entry.title} {button_id} {gesture}",
-                        DOMAIN,
-                        script_mode="parallel",
-                        max_runs=_MAX_ACTION_TASKS,
-                        logger=_LOGGER,
-                    )
-
-    @callback
-    def _run_configured_action(
-        self, button_id: str, event_type: str, data: dict
-    ) -> None:
-        if not self._active:
-            return
-        previous = self._hold_action_tasks.get(button_id)
-        if event_type != "long_press_repeat" and previous and not previous.done():
-            previous.cancel()
-        if event_type == "long_press_repeat" and previous and not previous.done():
-            return
-        script = self._scripts.get((button_id, event_type))
-        if script is None:
-            return
-        if len(self._action_tasks) >= _MAX_ACTION_TASKS:
-            _LOGGER.warning("Action task limit reached for %s", self.entry.title)
-            return
-        task = asyncio.create_task(self._execute_script(script, data))
-        self._action_tasks.add(task)
-        task.add_done_callback(self._action_tasks.discard)
-        if event_type in ("long_press_start", "long_press_repeat"):
-            self._hold_action_tasks[button_id] = task
-
-    async def _execute_script(self, script, data: dict) -> None:
-        try:
-            await script.async_run({"button_press": data})
-        except Exception:
-            _LOGGER.exception(
-                "Action sequence failed for %s / %s",
-                data["button_id"],
-                data["event_type"],
-            )
-
-    @callback
-    def _queue_light_action(self, button_id: str, event_type: str) -> None:
-        if not self._active:
-            return
-        repeat = event_type == "long_press_repeat"
-        gesture = "long_press_start" if repeat else event_type
-        button_bindings = self._light_bindings.get(button_id, {})
-        if not isinstance(button_bindings, dict):
-            _LOGGER.error("Invalid direct light bindings for button %s", button_id)
-            return
-        binding = button_bindings.get(gesture)
-        if not binding:
-            return
-        if not isinstance(binding, dict):
-            _LOGGER.error(
-                "Invalid direct light binding for %s / %s", button_id, gesture
-            )
-            return
-        light, action = binding.get(CONF_LIGHT), binding.get(CONF_ACTION)
-        if repeat and action not in ("dim_up", "dim_down"):
-            return
-        if (
-            not isinstance(light, str)
-            or not light.startswith("light.")
-            or action not in ("toggle", "turn_on", "turn_off", "dim_up", "dim_down")
-        ):
-            _LOGGER.error(
-                "Invalid direct light binding for %s / %s", button_id, gesture
-            )
-            return
-        task = self._light_tasks.get(light)
-        if repeat and task is not None and not task.done():
-            return
-        queue = self._light_queues.setdefault(light, deque())
-        if len(queue) >= _MAX_QUEUED_LIGHT_ACTIONS:
-            _LOGGER.warning("Direct light action queue is full for %s", light)
-            return
-        light_data = binding.get(CONF_LIGHT_DATA, {})
-        if not isinstance(light_data, dict):
-            _LOGGER.error(
-                "Invalid direct light parameters for %s / %s", button_id, gesture
-            )
-            return
-        queue.append(
-            (
-                button_id,
-                action,
-                repeat,
-                self._hold_sequences.get(button_id),
-                dict(light_data),
-            )
+        await self.dispatcher.async_prepare(
+            self.entry.options.get(CONF_ACTION_BINDINGS, {}), self.buttons
         )
-        if task is None or task.done():
-            self._light_tasks[light] = asyncio.create_task(
-                self._run_light_actions(light, queue)
-            )
 
-    async def _run_light_actions(self, light: str, queue: deque) -> None:
-        try:
-            while self._active and queue:
-                button_id, action, repeat, hold_sequence, light_data = queue.popleft()
-                if repeat and (
-                    self.buttons[button_id].state != "HOLDING"
-                    or self._hold_sequences.get(button_id) != hold_sequence
-                ):
-                    continue
-                service = "turn_on" if action in ("dim_up", "dim_down") else action
-                data = {"entity_id": light}
-                if action in ("turn_on", "toggle"):
-                    data.update(light_data)
-                if action in ("dim_up", "dim_down"):
-                    data["brightness_step_pct"] = 10 if action == "dim_up" else -10
-                try:
-                    await self.hass.services.async_call(
-                        "light", service, data, blocking=True
-                    )
-                except Exception:
-                    _LOGGER.exception(
-                        "Direct light action %s failed for %s (button %s)",
-                        action,
-                        light,
-                        button_id,
-                    )
-        finally:
-            if self._light_tasks.get(light) is asyncio.current_task():
-                self._light_tasks.pop(light, None)
-                self._light_queues.pop(light, None)
+    @property
+    def _scripts(self) -> dict:
+        return self.dispatcher.scripts
 
     @callback
     def state_changed(self, event) -> None:
         data = event.data
-        button = self.buttons[data["entity_id"]]
+        entity_id = data["entity_id"]
         old, new = data.get("old_state"), data.get("new_state")
+        # Zigbee2MQTT event entities report the physical button as an attribute.
+        sub = new.attributes.get("button") if new else None
+        key = f"{entity_id}#{sub}" if sub not in (None, "") else entity_id
+        button = self.buttons.get(key)
+        if button is None:
+            button = self._add_button(key)
+            if self._store is not None:
+                self._store.async_delay_save(self._discovered, 1)
+            if old is not None:
+                button.baseline(old.state)
         if new is None or new.state in ("unknown", "unavailable"):
             for other in self.buttons.values():
                 other.stop("connection_lost")
+                if other.entity_id.split("#", 1)[0] == entity_id:
+                    other.available = False
         button.process(
             old.state if old else None,
             new.state if new else None,
@@ -289,12 +197,117 @@ class Controller:
         if self.source == SOURCE_ENTITY:
             self._unsubscribers.append(
                 async_track_state_change_event(
-                    self.hass, list(self.buttons), self.state_changed
+                    self.hass, list(self.entry.data[CONF_BUTTONS]), self.state_changed
+                )
+            )
+        elif self.source in EVENT_BUS_SOURCES:
+            self._unsubscribers.append(
+                self.hass.bus.async_listen(
+                    "zha_event"
+                    if self.source == SOURCE_ZHA
+                    else "zwave_js_value_notification",
+                    self._bus_event,
                 )
             )
         self._unsubscribers.append(
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._on_stop)
         )
+
+    @callback
+    def _bus_event(self, event) -> None:
+        """Handle zha_event / zwave_js_value_notification for this device."""
+        data = event.data
+        if not self._active or data.get("device_id") != self.entry.data[CONF_DEVICE_ID]:
+            return
+        parse = zha_event if self.source == SOURCE_ZHA else zwave_notification
+        result = parse(data)
+        if result is None:
+            _LOGGER.debug("Ignoring unsupported %s event: %s", self.source, data)
+            return
+        key, gesture = result
+        button = self.buttons.get(key)
+        if button is None:
+            _LOGGER.debug("Ignoring event for unconfigured button %s", key)
+            return
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        last = self._last_bus.get(key)
+        self._last_bus[key] = (gesture, now)
+        if (
+            last is not None
+            and last[0] == gesture
+            and now - last[1] < _DUPLICATE_WINDOW
+        ):
+            button.ignored_events += 1
+            button.changed()
+            return
+        if gesture == "long_press_start" and button.state == "HOLDING":
+            self._hold_report(key, now)  # devices repeat "held" reports
+            return
+        if gesture != "long_press_start":
+            self._clear_hold(key)
+        button.process_trigger(gesture)
+        if gesture == "long_press_start":
+            self._hold_last[key] = now
+
+    def _hold_report(self, key: str, now: float) -> None:
+        """Track repeated hold reports so a lost release does not run to the timeout.
+
+        After two reports the observed interval is known; if reports stop for
+        three intervals (at least one second) the hold ends without inventing a
+        release event.
+        """
+        last = self._hold_last.get(key)
+        self._hold_last[key] = now
+        if last is None:
+            return
+        self._hold_interval[key] = max(self._hold_interval.get(key, 0.0), now - last)
+        handle = self._hold_watchdogs.pop(key, None)
+        if handle is not None:
+            handle.cancel()
+        delay = max(3 * self._hold_interval[key], _MIN_HOLD_SILENCE)
+        self._hold_watchdogs[key] = asyncio.get_running_loop().call_later(
+            delay, self._hold_lost, key
+        )
+
+    def _hold_lost(self, key: str) -> None:
+        self._hold_watchdogs.pop(key, None)
+        button = self.buttons.get(key)
+        if button is not None and button.state == "HOLDING":
+            button.stop("release_missing")
+            button.changed()
+        self._clear_hold(key)
+
+    def _clear_hold(self, key: str) -> None:
+        handle = self._hold_watchdogs.pop(key, None)
+        if handle is not None:
+            handle.cancel()
+        self._hold_last.pop(key, None)
+        self._hold_interval.pop(key, None)
+
+    async def async_load_discovered(self) -> None:
+        """Restore sub-buttons (``entity#button``) seen in earlier runs."""
+        try:
+            from homeassistant.helpers.storage import Store
+        except ImportError:
+            return
+        self._store = Store(self.hass, 1, f"{DOMAIN}.{self.entry.entry_id}.buttons")
+        try:
+            stored = await self._store.async_load()
+        except Exception:
+            _LOGGER.exception("Could not load discovered buttons")
+            return
+        for key in stored.get("buttons", []) if isinstance(stored, dict) else []:
+            base = key.split("#", 1)[0] if isinstance(key, str) else ""
+            if (
+                "#" in key
+                and base in self.entry.data[CONF_BUTTONS]
+                and key not in self.buttons
+            ):
+                self._add_button(key)
+
+    def _discovered(self) -> dict:
+        return {"buttons": sorted(key for key in self.buttons if "#" in key)}
 
     async def async_attach_triggers(self) -> None:
         """Validate and attach each configured Home Assistant trigger."""
@@ -370,17 +383,13 @@ class Controller:
             for button in self.buttons.values()
             if (task := button.stop(reason)) is not None
         ]
-        for task in self._light_tasks.values():
-            task.cancel()
-            tasks.append(task)
-        self._light_tasks.clear()
-        self._light_queues.clear()
-        for task in self._action_tasks:
-            task.cancel()
-            tasks.append(task)
-        self._action_tasks.clear()
-        self._hold_action_tasks.clear()
-        self._hold_sequences.clear()
+        tasks.extend(self.dispatcher.stop())
+        for handle in self._hold_watchdogs.values():
+            handle.cancel()
+        self._hold_watchdogs.clear()
+        self._hold_last.clear()
+        self._hold_interval.clear()
+
         return tasks
 
     def diagnostics(self) -> dict:
@@ -396,12 +405,18 @@ class Controller:
                 else None
             ),
             "sequence_number": self.sequence,
+            "source_protocol": self.source_protocol,
+            "operating_mode": self.operating_mode,
+            "publish_events": self.publish_events,
             "buttons": {
                 key: {
                     **button.diagnostics(),
+                    **self.dispatcher.diagnostics(key),
                     "number": index,
                     "source_type": self.source,
-                    "source_entity": key if self.source == SOURCE_ENTITY else None,
+                    "source_entity": key.split("#", 1)[0]
+                    if self.source == SOURCE_ENTITY
+                    else None,
                     "label": definitions.get(key, {}).get("button_name", key),
                 }
                 for index, (key, button) in enumerate(self.buttons.items(), start=1)
@@ -438,6 +453,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = Controller(hass, entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = controller
+    await controller.async_load_discovered()
     controller.start()
     try:
         await controller.async_prepare_actions()
@@ -458,6 +474,53 @@ async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Upgrade entries: add the source protocol and explicit mode options."""
+    if entry.version > CONFIG_VERSION:
+        return False
+    if entry.version < 2:
+        data = dict(entry.data)
+        if CONF_SOURCE_PROTOCOL not in data:
+            protocol = PROTOCOL_UNKNOWN
+            if data.get(CONF_SOURCE) == SOURCE_TRIGGER:
+                protocol = PROTOCOL_TRIGGER
+            else:
+                try:
+                    from homeassistant.helpers import entity_registry as er
+
+                    registry = er.async_get(hass)
+                    platforms = {
+                        found.platform
+                        for button in data.get(CONF_BUTTONS, [])
+                        if (found := registry.async_get(button)) is not None
+                    }
+                    if len(platforms) == 1:
+                        protocol = platforms.pop()
+                except Exception:
+                    _LOGGER.debug("Could not determine source protocol", exc_info=True)
+            data[CONF_SOURCE_PROTOCOL] = protocol
+        options = {
+            CONF_OPERATING_MODE: DEFAULT_OPERATING_MODE,
+            CONF_PUBLISH_EVENTS: DEFAULT_PUBLISH_EVENTS,
+            **entry.options,
+        }
+        hass.config_entries.async_update_entry(
+            entry, data=data, options=options, version=2
+        )
+    if entry.version < 3:
+        options = {
+            key: value
+            for key, value in entry.options.items()
+            if key != CONF_LIGHT_BINDINGS
+        }
+        options[CONF_ACTION_BINDINGS] = convert_light_bindings(
+            entry.options.get(CONF_LIGHT_BINDINGS),
+            entry.options.get(CONF_ACTION_BINDINGS),
+        )
+        hass.config_entries.async_update_entry(entry, options=options, version=3)
+    return True
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = hass.data[DOMAIN].pop(entry.entry_id)
     tasks = controller.stop("unloaded")
@@ -469,4 +532,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clean up integration-owned resources after the final entry is deleted."""
+    try:
+        from homeassistant.helpers.storage import Store
+    except ImportError:
+        pass
+    else:
+        await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.buttons").async_remove()
     await get_resource_manager(hass).async_remove_if_unused()

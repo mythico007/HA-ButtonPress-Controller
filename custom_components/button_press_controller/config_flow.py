@@ -18,6 +18,14 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.script import async_validate_actions_config
 from homeassistant.helpers.trigger import async_validate_trigger_config
 
+from .actions import (
+    LIGHT_PREDEFINED,
+    PREDEFINED_KINDS,
+    SWITCH_PREDEFINED,
+    light_parameters,
+    predefined_actions,
+    summarize_bindings,
+)
 from .const import (
     ACTION_GESTURES,
     CONF_ACTION,
@@ -29,26 +37,34 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_GESTURE,
     CONF_INTERVAL,
-    CONF_LIGHT,
-    CONF_LIGHT_BINDINGS,
-    CONF_LIGHT_DATA,
     CONF_MAX_REPEATS,
     CONF_NAME,
+    CONF_OPERATING_MODE,
+    CONF_PUBLISH_EVENTS,
     CONF_REPEAT_MODE,
     CONF_SOURCE,
+    CONF_SOURCE_PROTOCOL,
     CONF_TIMEOUT,
     CONF_TRIGGERS,
+    CONFIG_VERSION,
     DEFAULT_INTERVAL,
     DEFAULT_MAX_REPEATS,
     DEFAULT_MODE,
+    DEFAULT_OPERATING_MODE,
+    DEFAULT_PUBLISH_EVENTS,
     DEFAULT_TIMEOUT,
     DOMAIN,
+    EVENT_BUS_SOURCES,
     EVENT_TYPE,
-    LIGHT_ACTIONS,
-    LIGHT_GESTURES,
+    MODE_EVENT_ONLY,
     MODES,
+    OPERATING_MODES,
+    PROTOCOL_TRIGGER,
+    PROTOCOL_UNKNOWN,
     SOURCE_ENTITY,
     SOURCE_TRIGGER,
+    SOURCE_ZHA,
+    SOURCE_ZWAVE,
     TRIGGER_EVENTS,
 )
 
@@ -108,6 +124,49 @@ def _entities(hass, device_id: str) -> list[str]:
     )
 
 
+_SOURCE_DOMAINS = {SOURCE_ZHA: "zha", SOURCE_ZWAVE: "zwave_js"}
+
+
+def _provides(device, source: str) -> bool:
+    """True if a registered device belongs to the integration of the source."""
+    if device is None:
+        return False
+    identifiers = getattr(device, "identifiers", None)
+    if identifiers is None:
+        return True
+    return any(item[0] == _SOURCE_DOMAINS[source] for item in identifiers)
+
+
+def _protocol(hass, device_id: str, chosen: list[str]) -> str:
+    """Name the integration that provides the chosen event entities."""
+    registry = er.async_get(hass)
+    platforms = {
+        entry.platform
+        for entry in er.async_entries_for_device(registry, device_id)
+        if entry.entity_id in chosen
+    }
+    return platforms.pop() if len(platforms) == 1 else PROTOCOL_UNKNOWN
+
+
+def _mode_fields(current: dict) -> dict:
+    return {
+        vol.Required(
+            CONF_OPERATING_MODE,
+            default=current.get(CONF_OPERATING_MODE, DEFAULT_OPERATING_MODE),
+        ): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=list(OPERATING_MODES),
+                translation_key="operating_mode",
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        ),
+        vol.Required(
+            CONF_PUBLISH_EVENTS,
+            default=current.get(CONF_PUBLISH_EVENTS, DEFAULT_PUBLISH_EVENTS),
+        ): bool,
+    }
+
+
 def _trigger_fields(existing: dict) -> dict:
     fields = {
         vol.Required(CONF_BUTTON_NAME, default=existing.get(CONF_BUTTON_NAME, "")): str
@@ -148,7 +207,7 @@ async def _validate_triggers(hass, values: dict) -> bool:
 class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Choose a device and confirm the button entity mapping."""
 
-    VERSION = 1
+    VERSION = CONFIG_VERSION
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
         errors = {}
@@ -161,6 +220,8 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_device"
             elif device is None and (source != SOURCE_TRIGGER or not virtual_name):
                 errors["base"] = "device_or_name_required"
+            elif source in EVENT_BUS_SOURCES and not _provides(device, source):
+                errors["base"] = "wrong_device_source"
             elif source == SOURCE_ENTITY and not _entities(self.hass, device_id):
                 errors["base"] = "no_buttons"
             else:
@@ -169,6 +230,7 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(device_id)
                 self._abort_if_unique_id_configured()
                 self._device_id = device_id
+                self._source = source
                 self._device_name = (
                     device.name_by_user or device.name or device_id
                     if device is not None
@@ -176,6 +238,8 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
                 if source == SOURCE_ENTITY:
                     return await self.async_step_buttons()
+                if source in EVENT_BUS_SOURCES:
+                    return await self.async_step_button_count()
                 return await self.async_step_trigger_count()
         return self.async_show_form(
             step_id="user",
@@ -188,7 +252,12 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_SOURCE, default=SOURCE_ENTITY
                     ): selector.SelectSelector(
                         selector.SelectSelectorConfig(
-                            options=[SOURCE_ENTITY, SOURCE_TRIGGER],
+                            options=[
+                                SOURCE_ENTITY,
+                                SOURCE_TRIGGER,
+                                SOURCE_ZHA,
+                                SOURCE_ZWAVE,
+                            ],
                             translation_key="source",
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
@@ -209,10 +278,12 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ):
                 errors["base"] = "invalid_buttons"
             else:
-                return self.async_create_entry(
-                    title=self._device_name,
-                    data={CONF_DEVICE_ID: self._device_id, CONF_BUTTONS: chosen},
-                )
+                self._entry_data = {
+                    CONF_DEVICE_ID: self._device_id,
+                    CONF_BUTTONS: chosen,
+                    CONF_SOURCE_PROTOCOL: _protocol(self.hass, self._device_id, chosen),
+                }
+                return await self.async_step_mode()
         return self.async_show_form(
             step_id="buttons",
             description_placeholders={"layout": _button_diagram(len(available))},
@@ -234,6 +305,28 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             mode=selector.SelectSelectorMode.LIST,
                         )
                     ),
+                }
+            ),
+        )
+
+    async def async_step_button_count(self, user_input: dict[str, Any] | None = None):
+        """Number the buttons of a ZHA or Z-Wave JS device (button_1 … button_n)."""
+        if user_input is not None:
+            count = user_input[CONF_BUTTON_COUNT]
+            self._entry_data = {
+                CONF_DEVICE_ID: self._device_id,
+                CONF_SOURCE: self._source,
+                CONF_SOURCE_PROTOCOL: _SOURCE_DOMAINS[self._source],
+                CONF_BUTTONS: [f"button_{n}" for n in range(1, count + 1)],
+            }
+            return await self.async_step_mode()
+        return self.async_show_form(
+            step_id="button_count",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_BUTTON_COUNT, default=1): vol.All(
+                        vol.Coerce(int), vol.Range(min=1, max=32)
+                    )
                 }
             ),
         )
@@ -264,15 +357,14 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._trigger_buttons[f"button_{self._button_index}"] = user_input
                 self._button_index += 1
                 if self._button_index > self._button_count:
-                    return self.async_create_entry(
-                        title=self._device_name,
-                        data={
-                            CONF_DEVICE_ID: self._device_id,
-                            CONF_SOURCE: SOURCE_TRIGGER,
-                            CONF_BUTTONS: list(self._trigger_buttons),
-                            CONF_TRIGGERS: self._trigger_buttons,
-                        },
-                    )
+                    self._entry_data = {
+                        CONF_DEVICE_ID: self._device_id,
+                        CONF_SOURCE: SOURCE_TRIGGER,
+                        CONF_SOURCE_PROTOCOL: PROTOCOL_TRIGGER,
+                        CONF_BUTTONS: list(self._trigger_buttons),
+                        CONF_TRIGGERS: self._trigger_buttons,
+                    }
+                    return await self.async_step_mode()
                 return await self.async_step_trigger_button()
         return self.async_show_form(
             step_id="trigger_button",
@@ -285,6 +377,31 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_mode(self, user_input: dict[str, Any] | None = None):
+        """Choose Managed Actions or Event Only before the entry is created."""
+        errors = {}
+        if user_input is not None:
+            mode = user_input.get(CONF_OPERATING_MODE, DEFAULT_OPERATING_MODE)
+            publish = user_input.get(CONF_PUBLISH_EVENTS, DEFAULT_PUBLISH_EVENTS)
+            if mode not in OPERATING_MODES:
+                errors["base"] = "invalid_mode"
+            elif mode == MODE_EVENT_ONLY and not publish:
+                errors["base"] = "nothing_enabled"
+            else:
+                return self.async_create_entry(
+                    title=self._device_name,
+                    data=self._entry_data,
+                    options={
+                        CONF_OPERATING_MODE: mode,
+                        CONF_PUBLISH_EVENTS: bool(publish),
+                    },
+                )
+        return self.async_show_form(
+            step_id="mode",
+            errors=errors,
+            data_schema=vol.Schema(_mode_fields(user_input or {})),
+        )
+
     @staticmethod
     def async_get_options_flow(config_entry):
         return ButtonPressOptionsFlow()
@@ -292,6 +409,18 @@ class ButtonPressConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 class ButtonPressOptionsFlow(config_entries.OptionsFlow):
     """Set a device timeout and edit one button at a time."""
+
+    def _button_ids(self) -> list[str]:
+        """Configured buttons plus sub-buttons the controller discovered at runtime."""
+        ids = list(self.config_entry.data[CONF_BUTTONS])
+        controller = (
+            getattr(self.hass, "data", {})
+            .get(DOMAIN, {})
+            .get(getattr(self.config_entry, "entry_id", None))
+        )
+        if controller is not None:
+            ids += [key for key in controller.buttons if key not in ids]
+        return ids
 
     def _detection_snapshot(self):
         controller = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
@@ -329,13 +458,29 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                     selected_button = changed[0]
                     detected = True
                 self._detection_controller, self._baseline = controller, current
-            if (
-                not errors
-                and selected_button not in self.config_entry.data[CONF_BUTTONS]
-            ):
+            if not errors and selected_button not in self._button_ids():
                 errors["base"] = "select_button"
             if not errors and not detected:
+                mode = user_input.get(
+                    CONF_OPERATING_MODE,
+                    self.config_entry.options.get(
+                        CONF_OPERATING_MODE, DEFAULT_OPERATING_MODE
+                    ),
+                )
+                publish = user_input.get(
+                    CONF_PUBLISH_EVENTS,
+                    self.config_entry.options.get(
+                        CONF_PUBLISH_EVENTS, DEFAULT_PUBLISH_EVENTS
+                    ),
+                )
+                if mode not in OPERATING_MODES:
+                    errors["base"] = "invalid_mode"
+                elif mode == MODE_EVENT_ONLY and not publish:
+                    errors["base"] = "nothing_enabled"
+            if not errors and not detected:
                 self._timeout = user_input[CONF_TIMEOUT]
+                self._mode = mode
+                self._publish = bool(publish)
                 self._button_id = selected_button
                 return await self.async_step_button()
         definitions = self.config_entry.options.get(
@@ -346,13 +491,11 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                 "value": button_id,
                 "label": f"{index:02} · {definitions.get(button_id, {}).get(CONF_BUTTON_NAME, button_id)}",
             }
-            for index, button_id in enumerate(
-                self.config_entry.data[CONF_BUTTONS], start=1
-            )
+            for index, button_id in enumerate(self._button_ids(), start=1)
         ]
         button_field = (
             vol.Optional("button", default=selected_button)
-            if selected_button in self.config_entry.data[CONF_BUTTONS]
+            if selected_button in self._button_ids()
             else vol.Optional("button")
         )
         return self.async_show_form(
@@ -378,6 +521,11 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                         )
                     ),
                     vol.Optional("detect_button", default=False): bool,
+                    **_mode_fields(
+                        user_input
+                        if user_input is not None
+                        else self.config_entry.options
+                    ),
                 }
             ),
         )
@@ -405,19 +553,44 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                 key: user_input[key]
                 for key in (CONF_REPEAT_MODE, CONF_INTERVAL, CONF_MAX_REPEATS)
             }
-            options.update({CONF_TIMEOUT: self._timeout, CONF_BUTTONS: buttons})
+            options.update(
+                {
+                    CONF_TIMEOUT: self._timeout,
+                    CONF_BUTTONS: buttons,
+                    CONF_OPERATING_MODE: getattr(
+                        self,
+                        "_mode",
+                        options.get(CONF_OPERATING_MODE, DEFAULT_OPERATING_MODE),
+                    ),
+                    CONF_PUBLISH_EVENTS: getattr(
+                        self,
+                        "_publish",
+                        options.get(CONF_PUBLISH_EVENTS, DEFAULT_PUBLISH_EVENTS),
+                    ),
+                }
+            )
             if trigger_mode:
                 options[CONF_TRIGGERS] = triggers
-            if user_input.get("configure_light", False) and user_input.get(
-                "configure_actions", False
-            ):
+            chosen = [
+                key
+                for key in (
+                    "configure_actions",
+                    "configure_predefined",
+                    "manage_assignments",
+                )
+                if user_input.get(key, False)
+            ]
+            if len(chosen) > 1:
                 errors["base"] = "choose_one_configuration"
-            elif user_input.get("configure_light", False):
+            elif chosen == ["manage_assignments"]:
                 self._pending_options = options
-                return await self.async_step_light_gesture()
-            elif user_input.get("configure_actions", False):
+                return await self.async_step_assignments()
+            elif chosen == ["configure_actions"]:
                 self._pending_options = options
                 return await self.async_step_actions_gesture()
+            elif chosen == ["configure_predefined"]:
+                self._pending_options = options
+                return await self.async_step_predefined()
             else:
                 return self.async_create_entry(title="", data=options)
         fields = {
@@ -437,8 +610,9 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                 CONF_MAX_REPEATS,
                 default=existing.get(CONF_MAX_REPEATS, DEFAULT_MAX_REPEATS),
             ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1000)),
-            vol.Optional("configure_light", default=False): bool,
             vol.Optional("configure_actions", default=False): bool,
+            vol.Optional("configure_predefined", default=False): bool,
+            vol.Optional("manage_assignments", default=False): bool,
         }
         if trigger_mode:
             fields.update(
@@ -447,7 +621,7 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="button",
             description_placeholders={
-                "button": f"{self.config_entry.data[CONF_BUTTONS].index(self._button_id) + 1:02} · {self._button_id}",
+                "button": f"{self._button_ids().index(self._button_id) + 1:02} · {self._button_id}",
                 "device_id": escape(self.config_entry.data[CONF_DEVICE_ID]).replace(
                     "`", "&#96;"
                 ),
@@ -455,170 +629,6 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
             },
             data_schema=vol.Schema(fields),
             errors=errors,
-        )
-
-    async def async_step_light_gesture(self, user_input: dict[str, Any] | None = None):
-        if user_input is not None:
-            self._gesture = user_input[CONF_GESTURE]
-            return await self.async_step_light_action()
-        return self.async_show_form(
-            step_id="light_gesture",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_GESTURE): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=list(LIGHT_GESTURES),
-                            translation_key="gesture",
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            ),
-        )
-
-    async def async_step_light_action(self, user_input: dict[str, Any] | None = None):
-        bindings = dict(self._pending_options.get(CONF_LIGHT_BINDINGS, {}))
-        button_bindings = dict(bindings.get(self._button_id, {}))
-        existing = button_bindings.get(self._gesture, {})
-        errors = {}
-        if user_input is not None:
-            action = user_input[CONF_ACTION]
-            light = user_input.get(CONF_LIGHT)
-            if action not in LIGHT_ACTIONS:
-                errors["base"] = "invalid_light_action"
-            elif user_input.get("configure_parameters") and action not in (
-                "turn_on",
-                "toggle",
-            ):
-                errors["base"] = "parameters_not_available"
-            elif action != "none" and (
-                not isinstance(light, str)
-                or not light.startswith("light.")
-                or self.hass.states.get(light) is None
-            ):
-                errors["base"] = "invalid_light"
-            else:
-                if action == "none":
-                    button_bindings.pop(self._gesture, None)
-                else:
-                    binding = {
-                        CONF_ACTION: action,
-                        CONF_LIGHT: light,
-                    }
-                    if (
-                        existing.get(CONF_ACTION) == action
-                        and existing.get(CONF_LIGHT) == light
-                        and CONF_LIGHT_DATA in existing
-                    ):
-                        binding[CONF_LIGHT_DATA] = existing[CONF_LIGHT_DATA]
-                    button_bindings[self._gesture] = binding
-                if button_bindings:
-                    bindings[self._button_id] = button_bindings
-                else:
-                    bindings.pop(self._button_id, None)
-                self._pending_options[CONF_LIGHT_BINDINGS] = bindings
-                if user_input.get("configure_parameters") and action in (
-                    "turn_on",
-                    "toggle",
-                ):
-                    return await self.async_step_light_parameters()
-                return self.async_create_entry(title="", data=self._pending_options)
-        current = user_input if user_input is not None else existing
-        light_field = (
-            vol.Optional(CONF_LIGHT, default=current[CONF_LIGHT])
-            if CONF_LIGHT in current
-            else vol.Optional(CONF_LIGHT)
-        )
-        return self.async_show_form(
-            step_id="light_action",
-            errors=errors,
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_ACTION, default=current.get(CONF_ACTION, "none")
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=list(LIGHT_ACTIONS),
-                            translation_key="light_action",
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    ),
-                    light_field: selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="light")
-                    ),
-                    vol.Optional("configure_parameters", default=False): bool,
-                }
-            ),
-        )
-
-    async def async_step_light_parameters(
-        self, user_input: dict[str, Any] | None = None
-    ):
-        binding = self._pending_options[CONF_LIGHT_BINDINGS][self._button_id][
-            self._gesture
-        ]
-        existing = binding.get(CONF_LIGHT_DATA, {})
-        errors = {}
-        if user_input is not None:
-            color_mode = user_input.get("color_mode", "none")
-            if user_input.get("clear_parameters"):
-                binding[CONF_LIGHT_DATA] = {}
-                return self.async_create_entry(title="", data=self._pending_options)
-            if color_mode not in ("none", "rgb_color", "color_temp_kelvin"):
-                errors["base"] = "invalid_color_mode"
-            elif color_mode != "none" and color_mode not in user_input:
-                errors["base"] = "color_value_required"
-            else:
-                binding[CONF_LIGHT_DATA] = {
-                    key: value
-                    for key, value in user_input.items()
-                    if key
-                    not in (
-                        "color_mode",
-                        "clear_parameters",
-                        "rgb_color",
-                        "color_temp_kelvin",
-                    )
-                    or key == color_mode
-                }
-                return self.async_create_entry(title="", data=self._pending_options)
-        current = user_input if user_input is not None else existing
-        color_mode = current.get(
-            "color_mode",
-            "rgb_color"
-            if "rgb_color" in current
-            else "color_temp_kelvin"
-            if "color_temp_kelvin" in current
-            else "none",
-        )
-        fields = {
-            vol.Required("color_mode", default=color_mode): selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=["none", "rgb_color", "color_temp_kelvin"],
-                    translation_key="color_mode",
-                    mode=selector.SelectSelectorMode.DROPDOWN,
-                )
-            )
-        }
-        for key, validator in (
-            ("brightness_pct", vol.All(vol.Coerce(int), vol.Range(min=1, max=100))),
-            ("rgb_color", selector.ColorRGBSelector()),
-            (
-                "color_temp_kelvin",
-                vol.All(vol.Coerce(int), vol.Range(min=1000, max=100000)),
-            ),
-            ("transition", vol.All(vol.Coerce(float), vol.Range(min=0, max=3600))),
-            ("effect", str),
-        ):
-            field = (
-                vol.Optional(key, default=current[key])
-                if key in current
-                else vol.Optional(key)
-            )
-            fields[field] = validator
-        fields[vol.Optional("clear_parameters", default=False)] = bool
-        return self.async_show_form(
-            step_id="light_parameters", errors=errors, data_schema=vol.Schema(fields)
         )
 
     async def async_step_actions_gesture(
@@ -687,4 +697,209 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                     ): selector.ActionSelector()
                 }
             ),
+        )
+
+    async def async_step_assignments(self, user_input: dict[str, Any] | None = None):
+        """Show a button's assignments; reset them or copy from another button."""
+        bindings = dict(self._pending_options.get(CONF_ACTION_BINDINGS, {}))
+        others = [key for key in self._button_ids() if key != self._button_id]
+        errors = {}
+        if user_input is not None:
+            operation = user_input.get("operation", "none")
+            source = user_input.get("source_button")
+            if operation == "reset":
+                bindings.pop(self._button_id, None)
+            elif operation == "copy_from":
+                if source not in others or not bindings.get(source):
+                    errors["base"] = "nothing_to_copy"
+                else:
+                    bindings[self._button_id] = deepcopy(bindings[source])
+            elif operation != "none":
+                errors["base"] = "invalid_operation"
+            if not errors:
+                self._pending_options[CONF_ACTION_BINDINGS] = bindings
+                return self.async_create_entry(title="", data=self._pending_options)
+        return self.async_show_form(
+            step_id="assignments",
+            errors=errors,
+            description_placeholders={
+                "summary": summarize_bindings(bindings.get(self._button_id))
+            },
+            data_schema=vol.Schema(
+                {
+                    vol.Required("operation", default="none"): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=["none", "reset", "copy_from"],
+                            translation_key="assignment_operation",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional("source_button"): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=others, mode=selector.SelectSelectorMode.DROPDOWN
+                        )
+                    ),
+                }
+            ),
+        )
+
+    def _store_actions(self, actions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Save (or clear) the action list of the selected gesture and button."""
+        bindings = dict(self._pending_options.get(CONF_ACTION_BINDINGS, {}))
+        button_bindings = dict(bindings.get(self._button_id, {}))
+        if actions:
+            button_bindings[self._gesture] = actions
+        else:
+            button_bindings.pop(self._gesture, None)
+        if button_bindings:
+            bindings[self._button_id] = button_bindings
+        else:
+            bindings.pop(self._button_id, None)
+        self._pending_options[CONF_ACTION_BINDINGS] = bindings
+        return self._pending_options
+
+    async def async_step_predefined(self, user_input: dict[str, Any] | None = None):
+        """Choose the gesture and the kind of predefined action."""
+        errors = {}
+        current = self._pending_options.get(CONF_ACTION_BINDINGS, {}).get(
+            self._button_id, {}
+        )
+        chosen = user_input or {}
+        if user_input is not None:
+            gesture, kind = user_input.get(CONF_GESTURE), user_input.get("kind")
+            if gesture not in ACTION_GESTURES:
+                errors["base"] = "invalid_gesture"
+            elif kind not in PREDEFINED_KINDS:
+                errors["base"] = "invalid_action_kind"
+            elif (
+                kind != "none"
+                and gesture in current
+                and not user_input.get("confirm_overwrite")
+            ):
+                errors["base"] = "confirm_overwrite"
+            else:
+                self._gesture, self._kind = gesture, kind
+                if kind == "none":
+                    return self.async_create_entry(
+                        title="", data=self._store_actions([])
+                    )
+                return await self.async_step_predefined_target()
+        return self.async_show_form(
+            step_id="predefined",
+            errors=errors,
+            description_placeholders={"summary": summarize_bindings(current)},
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_GESTURE, default=chosen.get(CONF_GESTURE, "single_press")
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=list(ACTION_GESTURES),
+                            translation_key="gesture",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        "kind", default=chosen.get("kind", "none")
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=list(PREDEFINED_KINDS),
+                            translation_key="predefined_kind",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional("confirm_overwrite", default=False): bool,
+                }
+            ),
+        )
+
+    async def async_step_predefined_target(
+        self, user_input: dict[str, Any] | None = None
+    ):
+        """Choose the target entity and, for lights and switches, the action."""
+        kind = self._kind
+        errors = {}
+        if user_input is not None:
+            entity_id = user_input.get("entity_id")
+            action = user_input.get(CONF_ACTION)
+            valid_actions = {"light": LIGHT_PREDEFINED, "switch": SWITCH_PREDEFINED}
+            if (
+                not isinstance(entity_id, str)
+                or not entity_id.startswith(f"{kind}.")
+                or self.hass.states.get(entity_id) is None
+            ):
+                errors["base"] = "invalid_entity"
+            elif kind in valid_actions and action not in valid_actions[kind]:
+                errors["base"] = "invalid_light_action"
+            else:
+                self._entity_id, self._action = entity_id, action
+                if kind == "light" and light_parameters(action):
+                    return await self.async_step_predefined_params()
+                return self.async_create_entry(
+                    title="",
+                    data=self._store_actions(
+                        predefined_actions(kind, entity_id, action)
+                    ),
+                )
+        fields: dict[Any, Any] = {
+            vol.Required("entity_id"): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain=kind)
+            )
+        }
+        if kind in ("light", "switch"):
+            fields[vol.Required(CONF_ACTION)] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(
+                        LIGHT_PREDEFINED if kind == "light" else SWITCH_PREDEFINED
+                    ),
+                    translation_key="predefined_action",
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+        return self.async_show_form(
+            step_id="predefined_target",
+            errors=errors,
+            data_schema=vol.Schema(fields),
+        )
+
+    async def async_step_predefined_params(
+        self, user_input: dict[str, Any] | None = None
+    ):
+        """Show only the parameters that are relevant for the chosen light action."""
+        relevant = light_parameters(self._action)
+        validators = {
+            "brightness_pct": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+            "brightness_step": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+            "color_temp_kelvin": vol.All(
+                vol.Coerce(int), vol.Range(min=1000, max=100000)
+            ),
+            "transition": vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
+        }
+        required = {"brightness_pct", "brightness_step", "color_temp_kelvin"}
+        errors = {}
+        if user_input is not None:
+            params = {key: user_input[key] for key in relevant if key in user_input}
+            if any(key in required and key not in params for key in relevant):
+                errors["base"] = "parameter_required"
+            else:
+                return self.async_create_entry(
+                    title="",
+                    data=self._store_actions(
+                        predefined_actions(
+                            "light", self._entity_id, self._action, params
+                        )
+                    ),
+                )
+        defaults = {"brightness_step": 5, "brightness_pct": 100}
+        fields = {}
+        for key in relevant:
+            marker = vol.Required if key in required else vol.Optional
+            if key in defaults:
+                fields[marker(key, default=defaults[key])] = validators[key]
+            else:
+                fields[marker(key)] = validators[key]
+        return self.async_show_form(
+            step_id="predefined_params",
+            errors=errors,
+            data_schema=vol.Schema(fields),
         )

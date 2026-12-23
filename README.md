@@ -1,6 +1,6 @@
 # Button Press Controller
 
-An experimental Home Assistant custom integration for buttons and switches already connected to Home Assistant. It processes `event` entities or manually mapped Home Assistant triggers, whether the source uses Matter, Zigbee, Z-Wave, Homematic, or another protocol. The device's integration must expose suitable events, states, or device triggers. Button Press Controller does not pair devices. It emits events for automations and can optionally control lights directly through Home Assistant light services.
+An experimental Home Assistant custom integration for buttons and switches already connected to Home Assistant. It processes `event` entities or manually mapped Home Assistant triggers, whether the source uses Matter, Zigbee, Z-Wave, Homematic, or another protocol. The device's integration must expose suitable events, states, or device triggers. Button Press Controller does not pair devices. It emits events for automations and can optionally run Home Assistant actions (lights, switches, scenes, scripts, or any action sequence) for each button event.
 
 ## Installation and setup
 
@@ -13,29 +13,56 @@ Choose the event source:
 - **Event entities:** Confirm the device's existing `event` entities. Automatic mapping understands `multi_press_1/2/3`, `single_press`, `double_press`, `triple_press`, `long_press` and `long_release`, as well as the Home Assistant events `long_press_start`, `long_press_end`, and `multi_press` with `press_count` 2 or 3. Other event types require trigger mapping.
 - **Home Assistant triggers:** Create up to 32 buttons and map at least one trigger to an event for each button using the standard trigger editor. Multiple triggers per event are supported. For example, Zigbee or Z-Wave device triggers, Homematic events, and state changes of a `binary_sensor` entity can be used if the corresponding integration provides them. On/off states are not interpreted automatically; configure the desired mapping explicitly.
 
-For long presses, map separate start and end triggers when the device reports both. If the end event is missing, the safety timeout stops repetitions; a release event is not invented. Triggers and button names can be changed later in the options. To change the number of buttons, record the settings and recreate the entry. Existing Matter entries remain usable.
+- **ZHA events:** Select a ZHA device and the number of buttons. The integration listens to its `zha_event` events and maps the commands `single`, `double`, `triple`, `hold`, `release`, `button_single/double/hold`, and `remote_button_short_press/double_press/triple_press/long_press/long_release` to gestures. A prefix such as `2_single` or `button_2_hold` selects button 2; otherwise the endpoint ID is the button number. Commands of other devices are ignored (visible at debug log level); use trigger mapping for them. The mapping is based on the zha-device-handlers command names and has **not** been verified with real devices.
+- **Z-Wave JS (Central Scene):** Select a Z-Wave JS device and the number of buttons. `zwave_js_value_notification` events of the Central Scene command class map `KeyPressed`, `KeyPressed2x`, `KeyPressed3x`, `KeyHeldDown` (long-press start; repeated reports keep the running hold) and `KeyReleased` (long-press end). Scene 001, 002, … become button 1, 2, ….
+- **Zigbee2MQTT:** Use its Home Assistant **event entities** (source *Event entities*). The event types `single`, `double`, `triple`, `hold` and `release` are understood. If the entity reports the physical button in the `button` attribute (for example `1_single`), each reported button becomes its own independent button `event.entity#1`; these buttons appear in the configuration after their first press or once settings exist for them. The source integration is reported as `mqtt`.
+
+For long presses, map separate start and end triggers when the device reports both. If the end event is missing, the safety timeout stops repetitions; a release event is not invented. Triggers and button names can be changed later in the options. To change the number of buttons, record the settings and recreate the entry. Existing Matter entries remain usable. Entries from earlier versions are upgraded automatically (source protocol and mode defaults are added).
 
 Under **Configure**, select the device-wide safety timeout and one button, then set its repeat mode, interval, and maximum count. To identify a button instead of selecting it by name, open the dialog, press exactly one configured physical button, enable **Detect the pressed button**, and continue. The detected button appears in the list; confirm it to proceed. Pressing the button can run existing automations. Reopen the dialog for each additional button. To change the selection of button entities, remove and re-add the integration entry. There is no fixed button limit for event entities; trigger mode supports up to 32 buttons per entry.
 
 The numbered diagrams are symbolic: they show controller order, not the physical positions on the device. Configuration forms show up to the first 32 slots; the selector still includes all buttons. During initial event-entity selection, numbers are provisional and can change when entities are omitted. After setup, the same assigned numbers appear in the configuration dialog and the dashboard card.
 
-### Direct light control
-
-Open the integration's **Configure** dialog, select or identify a button, and enable **Add or edit direct light control** on the button settings page. Choose a gesture, then a light and an action: toggle, turn on/off, or dim up/down by 10%. For **Turn on** and **Toggle**, optionally enable the parameter page to set brightness, RGB color or color temperature, transition, and effect. The light must support the requested settings; color temperature and available effects depend on the light. The parameters are used when turning on; toggle behavior depends on the light's current state. Clear all parameters in that dialog to remove saved values, then re-enter any values to keep. To remove a binding, select the same gesture and choose **None**. Configure each gesture separately; bindings for other buttons and gestures are retained.
-
-Dimming on long-press start repeats using the button's repeat settings. The light must support dimming, and the source must report the chosen gesture. If the source does not report release, repetitions continue until the configured limit or safety timeout. Direct control is stored in the integration options and removed with the integration entry; it does not create an automation. Button events are still emitted.
-
-Light actions for the same light run sequentially; repeated dimming steps are skipped while that light is busy. The queue is bounded and overflow or service failures are logged. Pending actions are cancelled on integration unload. Avoid mapping a light's own state changes to a button that controls the same light, as that can create a loop. Entity IDs in bindings may need updating if lights are renamed.
-
-**Disable existing automations for the same gesture and light before enabling direct control**, including automations previously created by the card wizard. Existing automations are not modified or removed automatically.
-
 ### Action sequences
 
-For the full range of Home Assistant actions, select **Add or edit an action sequence** instead of direct light control. Choose a gesture and use the standard action editor to add one or more actions, conditions, delays, or other supported steps. This also supports additional light parameters and other devices. Clear the action list to remove the sequence. Configure single, double and triple presses and long-press start, repeat and release separately. Button repeat settings control when repeat events are emitted.
+For the full range of Home Assistant actions, select **Add or edit an action sequence**. Choose a gesture and use the standard action editor to add one or more actions, conditions, delays, or other supported steps. This also supports additional light parameters and other devices. Clear the action list to remove the sequence. Configure single, double and triple presses and long-press start, repeat and release separately. Button repeat settings control when repeat events are emitted.
 
-Sequences are stored with the integration entry, run as Home Assistant scripts, and are removed with the entry; they are not separately editable automations. Different presses can run in parallel, up to 64 action tasks per entry; excess runs are logged and skipped. Long-press repetitions are skipped while the previous start or repeat sequence is still running. Releasing the button or pressing it again requests cancellation of the running hold sequence; the new sequence can begin before cancellation finishes. The repeat timeout or connection loss stops further repeat events but does not cancel an already running sequence. Unloading the integration cancels running sequences. The `button_press` template variable contains the event data described below; the original device trigger variables are not passed through. Existing direct light bindings and automations continue to run independently, so avoid configuring duplicate actions.
+Sequences are stored with the integration entry, run as Home Assistant scripts, and are removed with the entry; they are not separately editable automations. Different presses can run in parallel, up to 64 action tasks per entry; excess runs are logged and skipped. A long-press repetition waits until the previous start or repeat sequence has finished (the repeat interval counts from completion). Releasing the button or pressing it again requests cancellation of the running hold sequence; the new sequence can begin before cancellation finishes. The repeat timeout or connection loss stops further repeat events but does not cancel an already running sequence. Unloading the integration cancels running sequences. The `button_press` template variable contains the event data described below; the original device trigger variables are not passed through. Existing automations continue to run independently, so avoid configuring duplicate actions.
 
 For arbitrary Home Assistant automations, the button settings page also links to the native automation editor. To use the selected button, choose an event trigger with type `button_press_controller_event` and the displayed `device_id`, `button_id`, and desired `event_type` as event data. The native editor supports its usual triggers, conditions, and actions and saves through Home Assistant's authenticated HTTP interface; administrator permissions and UI-managed automation configuration are required. Save button settings before opening the editor, since leaving the dialog can discard unsaved changes.
+
+### Managing a button's assignments
+
+Enable **Show, copy or reset this button's assignments** on the button settings page to see every action assigned to the button, copy all assignments from another button (replacing the current ones), or reset them. Saving a predefined action for a gesture that already has actions requires confirming **Overwrite**; the current assignments are shown in the dialog.
+
+### Operating modes and event publication
+
+During setup (and later under **Configure**) choose the operating mode:
+
+- **Managed Actions** (default): the actions configured for each button event run automatically; no separate automation is needed.
+- **Event Only**: no configured action (predefined or action sequence) runs. Normalized events are only published on the event bus.
+
+**Publish events on the event bus** is enabled by default and independent of the mode (Event Only requires it). **If you configure a Managed Action and an external automation for the same event, the action can run twice.**
+
+### Predefined actions
+
+On the button settings page, enable **Add or edit a predefined action**, choose a gesture (including long-press repeat) and a kind: light, switch, scene, or script. Lights support turn on/off, toggle, set brightness, increase/decrease brightness by a step, and set color temperature, each with an optional transition. Only the parameters relevant for the chosen action are shown. The selection is saved as a standard Home Assistant action sequence (for example `light.turn_on` with `brightness_step_pct`) and replaces the sequence stored for that gesture; it can be refined with the action sequence editor. Scripts are the preferred way to run several actions in order.
+
+Limitations of native option flows: forms cannot change fields dynamically, so each predefined action takes a short series of steps, and nested action lists are only available through Home Assistant's action editor (**Add or edit an action sequence**), not within the predefined forms.
+
+### Action execution
+
+Actions run through Home Assistant's script runner, in the configured order; a failing step stops that sequence, is logged, and does not affect other buttons. Static target entities that do not exist cause the run to be skipped and logged. While a long-press repeat action is still running, the next repetition waits: the repeat interval is measured after completion of the previous action. The latest action and its result (`ok`, `error: …`, `cancelled`, `skipped: …`) are part of the diagnostics. Releasing the button, the safety timeout, unload and shutdown cancel active repetitions.
+
+### Reliability
+
+- Duplicate ZHA/Z-Wave JS events for the same button and gesture within 50 ms are ignored and counted in the diagnostics.
+- If a device repeats its hold reports (Z-Wave `KeyHeldDown`) and then stops sending them without a release, the hold ends after three report intervals (at least one second) with the stop reason `release_missing`. No release event is invented. Devices that send a single hold report rely on the safety timeout.
+- Sub-buttons discovered from Zigbee2MQTT event entities are stored and restored after a restart.
+
+### Upgrading from earlier versions
+
+Entries are migrated automatically. The former direct light control settings are converted into action sequences (for example `light.turn_on` with `brightness_step_pct` for dimming, also used for the long-press repeat). Existing action sequences are never overwritten by the conversion, and invalid legacy entries are dropped. Because direct light control no longer exists as a separate feature, its serialized per-light queue is replaced by the action runner described above.
 
 ### Migrating from the previous name
 
@@ -49,7 +76,7 @@ The integration's configuration dialogs and the dashboard card follow the langua
 
 ## Lovelace card
 
-The integration includes a responsive live overview showing connection status, independent button states, the last event, and the repeat counter. The card is a display: clicking an event-entity tile opens its details and does not trigger a button press. Trigger-based buttons do not necessarily have an associated entity, so their tiles are not clickable. For privacy, trigger-based buttons are visible only to administrators.
+The integration includes a responsive live overview showing connection status, the operating mode, independent button states, the last event, the result of the last action, and the repeat counter. The card is a display: clicking an event-entity tile opens its details and does not trigger a button press. Trigger-based buttons do not necessarily have an associated entity, so their tiles are not clickable. For privacy, trigger-based buttons are visible only to administrators.
 
 When Lovelace resources are managed through the UI, the integration registers the card automatically. After setup, reload the browser and add **Button Press Controller** in the dashboard editor. If several devices are configured, select the desired device in the card editor; a single device is selected automatically.
 
@@ -85,7 +112,7 @@ After confirmation, Home Assistant saves a separate automation editable under **
 
 ## Events and automation
 
-The event bus type is `button_press_controller_event`. Its data contains `device_id` (Home Assistant device registry ID, or a generated `virtual_…` ID for sources without a device), `button_id` (source entity ID, or `button_1`, `button_2`, etc. for trigger mappings), `event_type`, `timestamp` (UTC), `sequence_number` (per integration entry, restarting at 1 on each load), and `repeat_count`. For trigger-based buttons, the combination of `device_id` and `button_id` is unique. The virtual device ID is available in integration diagnostics and changes if the entry is recreated. Possible events are `single_press`, `double_press`, `triple_press`, `long_press_start`, `long_press_repeat`, and `long_press_end`.
+The event bus type is `button_press_controller_event`. Its data contains `device_id` (Home Assistant device registry ID, or a generated `virtual_…` ID for sources without a device), `button_id` (source entity ID, or `button_1`, `button_2`, etc. for trigger mappings), `event_type`, `timestamp` (UTC), `source_protocol` (the integration providing the event entities, such as `matter`, `zha`, `zwave_js`, or `mqtt` for Zigbee2MQTT; `trigger` for trigger mappings; `unknown` for entries created before this field existed), `sequence_number` (per integration entry, restarting at 1 on each load), and `repeat_count`. For trigger-based buttons, the combination of `device_id` and `button_id` is unique. The virtual device ID is available in integration diagnostics and changes if the entry is recreated. Possible events are `single_press`, `double_press`, `triple_press`, `long_press_start`, `long_press_repeat`, and `long_press_end`.
 
 Example of a regular automation; replace the IDs and action:
 
@@ -112,7 +139,7 @@ Alternatively, choose an event trigger with this event type and matching event d
 - **Event entities:** An interruption of a selected entity stops all active holds on the device. At startup and when transitioning from `unknown`/`unavailable`, the existing state is used only as a baseline. Consequently, the first event after `unknown` may be discarded for an entity that has never fired: an actual event and a restored state cannot be reliably distinguished. Identical or older event timestamps and attribute-only changes are ignored. After a restart or reload, the current entity state becomes the baseline; without timestamp history, delayed older events cannot always be recognized.
 - **Triggers:** The integration cannot reliably determine connection status for arbitrary device triggers, so the card shows “Connection unknown”. A connection loss does not immediately stop active holds; the safety timeout stops them at the latest. State triggers from or to `unknown`/`unavailable`, and attribute-only changes without an explicitly selected attribute, are ignored. Other triggers are processed according to their Home Assistant configuration; protocol-independent duplicate detection and recovery of lost events are not possible.
 - The event sequence number is not persistent. The integration does not monitor the physical button position and cannot reconstruct missing device events.
-- Download diagnostics under **Devices & services → Button Press Controller → Download diagnostics** to inspect states, last events, repeat counts, stop reasons, and availability. Diagnostics include device and entity IDs.
+- Download diagnostics under **Devices & services → Button Press Controller → Download diagnostics** to inspect states, last events, repeat counts, stop reasons, and availability. Diagnostics contain the mode, source protocol, button states, last events, last action and result, with device IDs and source entity IDs redacted.
 
 ## Tests
 

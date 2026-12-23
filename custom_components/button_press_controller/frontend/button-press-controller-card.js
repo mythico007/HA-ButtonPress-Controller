@@ -33,6 +33,8 @@ const words = {
       triple_press: "Dreifach gedrückt", long_press_start: "Lang gedrückt",
       long_press_end: "Losgelassen", long_press_repeat: "Wiederholung",
     },
+    modes: { managed_actions: "Verwaltete Aktionen", event_only: "Nur Ereignisse" },
+    results: { ok: "Aktion ausgeführt", cancelled: "Aktion abgebrochen", error: "Aktion fehlgeschlagen", skipped: "Aktion übersprungen", running: "Aktion läuft" },
   },
   en: {
     defaultTitle: "Button Press Controller", subtitle: "BUTTONS · LIVE OVERVIEW",
@@ -66,6 +68,8 @@ const words = {
       triple_press: "Triple press", long_press_start: "Long press",
       long_press_end: "Released", long_press_repeat: "Repeat",
     },
+    modes: { managed_actions: "Managed Actions", event_only: "Event Only" },
+    results: { ok: "Action completed", cancelled: "Action cancelled", error: "Action failed", skipped: "Action skipped", running: "Action running" },
   },
 };
 
@@ -206,7 +210,7 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
     const active = buttons.filter(([, value]) => value.state === "HOLDING").length;
     const title = this._config.title || device?.name || t.defaultTitle;
     const tiles = buttons.map(([id, button], index) => {
-      const sourceId = button.source_type === "trigger" ? null : id;
+      const sourceId = button.source_type && button.source_type !== "entity" ? null : (button.source_entity ?? id);
       const source = sourceId ? this._hass.states[sourceId] : null;
       const name = source?.attributes?.friendly_name || button.label || id;
       const state = !button.available ? t.unavailable :
@@ -214,6 +218,8 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
       const kind = !button.available ? "offline" : button.state === "HOLDING" ? "holding" :
         button.state === "ERROR" ? "error" : "idle";
       const event = t.events[button.last_event] || t.noEvent;
+      const resultKey = String(button.last_action_result || "").split(":")[0];
+      const result = t.results[resultKey] || "";
       const date = button.last_event_time ? new Date(button.last_event_time) : null;
       const when = date && !Number.isNaN(date.valueOf())
         ? new Intl.DateTimeFormat((this._hass.language || "en").replace(/_/g, "-"), { dateStyle: "short", timeStyle: "short" }).format(date)
@@ -222,6 +228,7 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
         <span class="tile-top"><span class="number">${String(button.number ?? index + 1).padStart(2, "0")}</span><span class="state"><i></i>${escapeText(state)}</span></span>
         <span class="tile-name">${escapeText(name)}</span>
         <span class="tile-event">${escapeText(event)}</span>
+        ${result ? `<span class="tile-event">${escapeText(result)}</span>` : ""}
         <span class="tile-bottom"><span>${escapeText(when)}</span><span>${Number(button.repeat_count) || 0} ${escapeText(t.repeats)}</span></span>
       </button>`;
     }).join("");
@@ -259,7 +266,7 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
     </style><ha-card>
       <div class="hero"><div class="eyebrow">${escapeText(t.subtitle)}</div><h2>${escapeText(title)}</h2>
         ${device ? `<span class="status ${device.connected === true ? "" : "offline"}"><i></i>${escapeText(device.connected === null ? t.unknown : device.connected ? t.online : t.offline)}</span>` : ""}</div>
-      ${message ? `<div class="message">${escapeText(message)}</div>` : `<div class="summary"><div class="metric"><b>${buttons.length}</b><span>${escapeText(t.buttons)}</span></div><div class="metric"><b>${active}</b><span>${escapeText(t.active)}</span></div></div><div class="grid">${tiles}</div>`}
+      ${message ? `<div class="message">${escapeText(message)}</div>` : `<div class="summary"><div class="metric"><b>${buttons.length}</b><span>${escapeText(t.buttons)}</span></div><div class="metric"><b>${active}</b><span>${escapeText(t.active)}</span></div>${t.modes[device?.operating_mode] ? `<div class="metric"><span>${escapeText(t.modes[device.operating_mode])}</span></div>` : ""}</div><div class="grid">${tiles}</div>`}
       ${this._hass.user?.is_admin && this._devices?.length ? `<button class="setup" id="setup-light">${escapeText(t.setupLight)}</button>` : ""}
     </ha-card><dialog id="light-wizard" aria-labelledby="wizard-title"></dialog>`;
     this.shadowRoot.getElementById("setup-light")?.addEventListener("click", () => this._openWizard(device));

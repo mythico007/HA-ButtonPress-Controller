@@ -28,9 +28,11 @@ def subscribe(hass, connection, msg):
                 for entity_id, button in data["buttons"].items()
                 if (
                     user.is_admin
-                    if button.get("source_type") == "trigger"
+                    if button.get("source_type", "entity") != "entity"
                     else read_all
-                    or user.permissions.check_entity(entity_id, POLICY_READ)
+                    or user.permissions.check_entity(
+                        button.get("source_entity") or entity_id, POLICY_READ
+                    )
                 )
             }
             if buttons:
@@ -38,6 +40,8 @@ def subscribe(hass, connection, msg):
                     {
                         "device_id": data["device_id"],
                         "name": data["name"],
+                        "operating_mode": data.get("operating_mode"),
+                        "source_protocol": data.get("source_protocol"),
                         "connected": (
                             None
                             if data.get("connected") is None
