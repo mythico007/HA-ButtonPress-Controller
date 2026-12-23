@@ -13,6 +13,7 @@ const words = {
     setupLight: "Licht einrichten", wizardTitle: "Licht mit Taste steuern",
     stepButton: "1. Taste auswählen", stepLight: "2. Licht und Aktion auswählen", stepReview: "3. Automation prüfen",
     learn: "Taste jetzt drücken oder aus der Liste auswählen. Die Quelle muss bereits in der Integration eingerichtet sein.",
+    mapInfo: "Symbolische Übersicht: Die Zahlen entsprechen der Controller-Reihenfolge, nicht der physischen Anordnung. Zum Zuordnen eine Taste betätigen.",
     button: "Taste", selectDevice: "Gerät auswählen oder Taste drücken", selectButton: "Taste auswählen", selectLight: "Licht auswählen",
     light: "Licht", action: "Aktion", gesture: "Tastendruck",
     toggle: "Umschalten", turnOn: "Einschalten", turnOff: "Ausschalten",
@@ -45,6 +46,7 @@ const words = {
     setupLight: "Set up a light", wizardTitle: "Control a light with a button",
     stepButton: "1. Select a button", stepLight: "2. Select a light and action", stepReview: "3. Review automation",
     learn: "Press a button now or select one from the list. Its source must already be configured in the integration.",
+    mapInfo: "Symbolic overview: numbers follow controller order, not physical positions. Press a button to identify it.",
     button: "Button", selectDevice: "Select a device or press a button", selectButton: "Select a button", selectLight: "Select a light",
     light: "Light", action: "Action", gesture: "Button gesture",
     toggle: "Toggle", turnOn: "Turn on", turnOff: "Turn off",
@@ -128,7 +130,14 @@ class ButtonPressSubscription extends HTMLElement {
   }
 
   get _t() {
-    return (this._hass?.language || "en").startsWith("de") ? words.de : words.en;
+    const locale = (this._hass?.language || "en").toLowerCase().replace(/_/g, "-");
+    const language = locale.split("-")[0];
+    const base = Object.hasOwn(words, language) ? words[language] : {};
+    const regional = Object.hasOwn(words, locale) ? words[locale] : {};
+    return {
+      ...words.en, ...base, ...regional,
+      events: { ...words.en.events, ...base.events, ...regional.events },
+    };
   }
 
   _subscribe() {
@@ -175,6 +184,9 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
   _render() {
     if (!this._config || !this._hass) return;
     if (this._wizard) {
+      if (this._wizardLanguage !== this._hass.language) {
+        this._renderWizard();
+      }
       if (this._wizard.result === "saved" && !this._wizard.active && this._automationActive(this._wizard.id)) {
         this._wizard.active = true;
         this._renderWizard();
@@ -204,10 +216,10 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
       const event = t.events[button.last_event] || t.noEvent;
       const date = button.last_event_time ? new Date(button.last_event_time) : null;
       const when = date && !Number.isNaN(date.valueOf())
-        ? new Intl.DateTimeFormat(this._hass.language || "en", { dateStyle: "short", timeStyle: "short" }).format(date)
+        ? new Intl.DateTimeFormat((this._hass.language || "en").replace(/_/g, "-"), { dateStyle: "short", timeStyle: "short" }).format(date)
         : "—";
       return `<button class="tile ${kind}" ${sourceId ? `data-entity="${escapeText(sourceId)}"` : "disabled"} aria-label="${escapeText(name)}${sourceId ? `: ${escapeText(t.moreInfo)}` : ""}">
-        <span class="tile-top"><span class="number">${String(index + 1).padStart(2, "0")}</span><span class="state"><i></i>${escapeText(state)}</span></span>
+        <span class="tile-top"><span class="number">${String(button.number ?? index + 1).padStart(2, "0")}</span><span class="state"><i></i>${escapeText(state)}</span></span>
         <span class="tile-name">${escapeText(name)}</span>
         <span class="tile-event">${escapeText(event)}</span>
         <span class="tile-bottom"><span>${escapeText(when)}</span><span>${Number(button.repeat_count) || 0} ${escapeText(t.repeats)}</span></span>
@@ -239,6 +251,7 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
       dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;border:0;border-radius:16px;padding:24px;color:var(--primary-text-color);background:var(--card-background-color,#fff);box-shadow:0 14px 50px #0005;font:inherit}
       dialog::backdrop{background:#0009}dialog h3{margin:0 0 8px}dialog p{line-height:1.5;font-size:14px;color:var(--secondary-text-color)}
       dialog label{display:block;font-size:13px;font-weight:600;margin:16px 0 6px}dialog select{width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--divider-color,#aaa);border-radius:8px;color:var(--primary-text-color);background:var(--card-background-color,#fff);font:inherit}
+      .button-map{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;max-height:180px;overflow:auto}.map-button{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:9px 4px;border:1px solid var(--divider-color,#aaa);border-radius:9px;background:var(--secondary-background-color,#eee);color:var(--primary-text-color);font:inherit;cursor:pointer}.map-button[aria-pressed="true"]{border:2px solid var(--primary-color,#168c7a);background:var(--card-background-color,#fff)}.map-button b{font-size:15px}.map-button span{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
       .wizard-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:22px}.wizard-actions button,.wizard-actions a{padding:10px 14px;border:0;border-radius:8px;cursor:pointer;font:inherit;text-decoration:none;background:var(--secondary-background-color,#eee);color:var(--primary-text-color)}
       .wizard-actions .primary{background:var(--primary-color,#168c7a);color:var(--text-primary-color,#fff)}.wizard-actions button:disabled{opacity:.5;cursor:default}.wizard-error{color:var(--error-color,#b00020)}
       @container (max-width: 290px){.grid{grid-template-columns:1fr}}
@@ -304,6 +317,7 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
     const w = this._wizard;
     const dialog = this.shadowRoot.getElementById("light-wizard");
     if (!w || !dialog) return;
+    this._wizardLanguage = this._hass.language;
     const focusedId = this.shadowRoot.activeElement?.id;
     const t = this._t;
     const device = this._devices?.find((item) => item.device_id === w.deviceId);
@@ -324,11 +338,16 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
         : `<p class="wizard-error">${escapeText(t.saveError)}: ${escapeText(w.error)}</p><p>${escapeText(t.uncertain)}</p>`;
       body += `<div class="wizard-actions"><a href="/config/automation/edit/${encodeURIComponent(w.id)}" target="_blank" rel="noopener">${escapeText(t.openAutomation)}</a><button id="wizard-close" class="primary">${escapeText(t.close)}</button></div>`;
     } else if (w.step === 0) {
+      const buttons = Object.entries(device?.buttons || {});
+      const map = buttons.map(([id, button], index) =>
+        `<button type="button" id="wizard-map-${index}" class="map-button" data-button="${escapeText(id)}" aria-pressed="${id === w.buttonId}"><b>${escapeText(String(button.number ?? index + 1).padStart(2, "0"))}</b><span>${escapeText(this._buttonName(device, id))}</span></button>`
+      ).join("");
       body = `<h3>${escapeText(t.stepButton)}</h3><p>${escapeText(t.learn)}</p>
         <label for="wizard-device">${escapeText(t.device)}</label><select id="wizard-device">
         ${option("", t.selectDevice, !w.deviceId)}${(this._devices || []).map((item) => option(item.device_id, item.name, item.device_id === w.deviceId)).join("")}</select>
+        ${device ? `<p>${escapeText(t.mapInfo)}</p><div class="button-map" role="group" aria-label="${escapeText(t.button)}">${map}</div>` : ""}
         <label for="wizard-button">${escapeText(t.button)}</label><select id="wizard-button">
-        ${option("", t.selectButton, !w.buttonId)}${Object.keys(device?.buttons || {}).map((id) => option(id, this._buttonName(device, id), id === w.buttonId)).join("")}</select>
+        ${option("", t.selectButton, !w.buttonId)}${buttons.map(([id, button], index) => option(id, `${String(button.number ?? index + 1).padStart(2, "0")} · ${this._buttonName(device, id)}`, id === w.buttonId)).join("")}</select>
         <div class="wizard-actions"><button id="wizard-cancel">${escapeText(t.cancel)}</button><button id="wizard-next" class="primary" ${!device?.buttons[w.buttonId] ? "disabled" : ""}>${escapeText(t.next)}</button></div>`;
     } else if (w.step === 1) {
       const lights = Object.entries(this._hass.states).filter(([id]) => id.startsWith("light."))
@@ -352,6 +371,10 @@ class ButtonPressControllerCard extends ButtonPressSubscription {
     const on = (id, event, handler) => dialog.querySelector(`#${id}`)?.addEventListener(event, handler);
     on("wizard-device", "change", (e) => { w.deviceId = e.target.value; w.buttonId = ""; this._renderWizard(); });
     on("wizard-button", "change", (e) => { w.buttonId = e.target.value; this._renderWizard(); });
+    dialog.querySelectorAll("[data-button]").forEach((el) => el.addEventListener("click", () => {
+      w.buttonId = el.dataset.button;
+      this._renderWizard();
+    }));
     on("wizard-light", "change", (e) => { w.lightId = e.target.value; this._renderWizard(); });
     on("wizard-action", "change", (e) => {
       w.action = e.target.value;
@@ -413,7 +436,7 @@ class ButtonPressControllerCardEditor extends ButtonPressSubscription {
 
   _render() {
     if (!this._config || !this._hass) return;
-    if (this.shadowRoot.activeElement?.id === "title") return;
+    if (["title", "device"].includes(this.shadowRoot.activeElement?.id)) return;
     const t = this._t;
     const options = (this._devices || []).map((device) =>
       `<option value="${escapeText(device.device_id)}" ${device.device_id === this._config.device_id ? "selected" : ""}>${escapeText(device.name)}</option>`
@@ -436,6 +459,13 @@ class ButtonPressControllerCardEditor extends ButtonPressSubscription {
     };
     this.shadowRoot.getElementById("title").addEventListener("change", (event) => update("title", event.target.value));
     this.shadowRoot.getElementById("device").addEventListener("change", (event) => update("device_id", event.target.value));
+    for (const id of ["title", "device"]) {
+      this.shadowRoot.getElementById(id).addEventListener("blur", () => {
+        setTimeout(() => {
+          if (this.isConnected) this._render();
+        }, 0);
+      });
+    }
   }
 }
 
@@ -450,7 +480,7 @@ if (!window.customCards.some((card) => card.type === "button-press-controller-ca
   window.customCards.push({
     type: "button-press-controller-card",
     name: "Button Press Controller",
-    description: "Live overview of your Matter button controller.",
+    description: "Live overview of your button controller.",
     preview: true,
   });
 }

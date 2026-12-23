@@ -8,7 +8,7 @@
       },
       "buttons": {
         "title": "Select button entities",
-        "description": "Confirm the automatically discovered event entities. Each selected entity represents one independent button.",
+        "description": "Confirm the automatically discovered event entities. Each selected entity represents one independent button.\n\n{layout}\n\nThis symbolic overview shows up to 32 entries, not their physical positions. Numbers are assigned to the final selection and can change when entities are omitted.",
         "data": {"buttons": "Button event entities"}
       },
       "trigger_count": {
@@ -42,16 +42,19 @@
     "step": {
       "init": {
         "title": "Device and button settings",
-        "data": {"timeout": "Safety timeout (seconds)", "button": "Button to configure"},
+        "description": "{layout}\n\nThis symbolic overview shows up to 32 buttons in controller order, not their physical positions. Select a button below, or press exactly one button, enable detection and continue. The detected button will appear in the selection for confirmation. Pressing a button may run existing automations.",
+        "data": {"timeout": "Safety timeout (seconds)", "button": "Button to configure", "detect_button": "Detect the pressed button"},
         "data_description": {"timeout": "Maximum hold duration for all buttons, including fixed-count mode."}
       },
       "button": {
         "title": "Configure button",
-        "description": "Repeat settings for {button}.",
+        "description": "Repeat settings for {button}.\n\nFor arbitrary automations, [open the Home Assistant automation editor](/config/automation/edit/new). To use this button, add an event trigger with event type `button_press_controller_event` and event data `device_id: {device_id}`, `button_id: {button_id}`, and the desired `event_type` (for example `single_press`). Save these button settings before leaving this dialog.",
         "data": {
           "repeat_mode": "Repeat mode",
           "interval": "Repeat interval (milliseconds)",
           "max_repeats": "Maximum repetitions",
+          "configure_light": "Add or edit direct light control",
+          "configure_actions": "Add or edit an action sequence",
           "button_name": "Button name",
           "single_press": "Single press triggers",
           "double_press": "Double press triggers",
@@ -62,11 +65,54 @@
         "data_description": {
           "max_repeats": "Used in fixed count and until release (limited) modes."
         }
+      },
+      "light_gesture": {
+        "title": "Select a button gesture",
+        "description": "Choose the gesture to add, change, or remove a direct light action. Other gestures remain unchanged.",
+        "data": {"gesture": "Gesture"}
+      },
+      "light_action": {
+        "title": "Configure direct light control",
+        "description": "The integration controls the selected light directly. Dimming on long-press start repeats according to the button settings; a light must support dimming. Select None to remove this gesture's action. Disable any existing automation for the same action to avoid duplicate execution.",
+        "data": {"action": "Light action", "light": "Light", "configure_parameters": "Set brightness, color, or other turn-on parameters"},
+        "data_description": {"configure_parameters": "Available for Turn on and Toggle. Leave unchecked to retain existing parameters."}
+      },
+      "light_parameters": {
+        "title": "Light turn-on parameters",
+        "description": "Choose a color mode and provide its value. Other fields are optional. The light must support the selected options. To remove saved values, clear all parameters and configure any desired values again.",
+        "data": {"color_mode": "Color mode", "brightness_pct": "Brightness (%)", "rgb_color": "Color", "color_temp_kelvin": "Color temperature (K)", "transition": "Transition (seconds)", "effect": "Effect name", "clear_parameters": "Clear all parameters"}
+      },
+      "actions_gesture": {
+        "title": "Select a gesture for actions",
+        "description": "Choose a gesture. Hold start, repeat and release have separate action sequences.",
+        "data": {"gesture": "Gesture"}
+      },
+      "actions": {
+        "title": "Configure actions",
+        "description": "Use Home Assistant's action editor to create a sequence. Clear the sequence to remove it. Direct light control and existing automations run independently and may duplicate actions. Repeated hold actions are skipped while a previous hold action is still running; release cancels the running hold action.",
+        "data": {"actions": "Action sequence"}
       }
+    },
+    "error": {
+      "select_button": "Select a button or enable button detection.",
+      "button_detection_unavailable": "Button detection is unavailable or the controller was reloaded. Try again or select a button manually.",
+      "no_button_detected": "No button press was detected. Press a button and try again.",
+      "multiple_buttons_detected": "More than one button was pressed. Press only the desired button and try again.",
+      "invalid_light_action": "Select a valid light action.",
+      "invalid_light": "Select an existing light entity.",
+      "choose_one_configuration": "Select either light control or an action sequence, not both.",
+      "parameters_not_available": "Light parameters are available only for Turn on and Toggle.",
+      "invalid_color_mode": "Select a valid color mode.",
+      "color_value_required": "Enter a value for the selected color mode.",
+      "invalid_gesture": "Select a valid gesture.",
+      "invalid_actions": "Enter a valid Home Assistant action sequence."
     }
   },
   "selector": {
     "source": {"options": {"entity": "Event entities", "trigger": "Home Assistant triggers"}},
+    "gesture": {"options": {"single_press": "Single press", "double_press": "Double press", "triple_press": "Triple press", "long_press_start": "Long press", "long_press_repeat": "Long-press repeat", "long_press_end": "Release"}},
+    "light_action": {"options": {"none": "None", "toggle": "Toggle", "turn_on": "Turn on", "turn_off": "Turn off", "dim_up": "Dim up (+10%)", "dim_down": "Dim down (−10%)"}},
+    "color_mode": {"options": {"none": "No color setting", "rgb_color": "Color", "color_temp_kelvin": "Color temperature"}},
     "repeat_mode": {
       "options": {
         "fixed": "Fixed count",

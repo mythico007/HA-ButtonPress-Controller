@@ -142,6 +142,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("timestamp", data)
         controller = self.hass.data["button_press_controller"]["test"]
         self.assertEqual(controller.diagnostics()["name"], "Test device")
+        self.assertEqual(controller.diagnostics()["buttons"]["event.one"]["number"], 1)
+        self.assertEqual(controller.diagnostics()["buttons"]["event.two"]["number"], 2)
         self.assertTrue(self.hass.notifications)
 
     async def test_live_notifications_on_timeout(self):
@@ -190,3 +192,265 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.async_remove_entry(self.hass, self.entry)
         self.assertEqual(self.hass.resource_manager.removed, 1)
         await self.adapter.async_setup_entry(self.hass, self.entry)
+
+    async def test_direct_light_action_preserves_event_bus(self):
+        calls = []
+
+        async def service(domain, action, data, **kwargs):
+            calls.append((domain, action, data, kwargs))
+
+        self.hass.services = types.SimpleNamespace(async_call=service)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["light_bindings"] = {
+            "event.one": {"single_press": {"action": "toggle", "light": "light.room"}}
+        }
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.change("event.one", T0, T1, "multi_press_1")
+        await asyncio.sleep(0)
+        self.assertEqual(self.bus.events[-1][1]["event_type"], "single_press")
+        self.assertEqual(
+            calls,
+            [("light", "toggle", {"entity_id": "light.room"}, {"blocking": True})],
+        )
+
+    async def test_direct_light_passes_selected_turn_on_parameters(self):
+        calls = []
+
+        async def service(domain, action, data, **kwargs):
+            calls.append((domain, action, data))
+
+        self.hass.services = types.SimpleNamespace(async_call=service)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["light_bindings"] = {
+            "event.one": {
+                "single_press": {
+                    "action": "turn_on",
+                    "light": "light.room",
+                    "light_data": {
+                        "brightness_pct": 45,
+                        "rgb_color": [1, 2, 3],
+                        "transition": 2,
+                    },
+                }
+            }
+        }
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.change("event.one", T0, T1, "multi_press_1")
+        await asyncio.sleep(0)
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "light",
+                    "turn_on",
+                    {
+                        "entity_id": "light.room",
+                        "brightness_pct": 45,
+                        "rgb_color": [1, 2, 3],
+                        "transition": 2,
+                    },
+                )
+            ],
+        )
+
+    async def test_action_sequences_run_and_release_cancels_hold(self):
+        calls = []
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        class FakeScript:
+            def __init__(self, hass, sequence, name, domain, **kwargs):
+                self.sequence = sequence
+
+            async def async_run(self, variables):
+                kind = self.sequence[0]["action"]
+                calls.append((kind, variables["button_press"]["event_type"]))
+                if kind == "hold":
+                    started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        raise
+
+        async def validate(hass, actions):
+            return actions
+
+        modules = {
+            name: types.ModuleType(name)
+            for name in (
+                "homeassistant",
+                "homeassistant.helpers",
+                "homeassistant.exceptions",
+                "homeassistant.helpers.config_validation",
+                "homeassistant.helpers.script",
+                "voluptuous",
+            )
+        }
+        modules["homeassistant.exceptions"].ConfigEntryNotReady = type(
+            "ConfigEntryNotReady", (Exception,), {}
+        )
+        modules["homeassistant.exceptions"].HomeAssistantError = type(
+            "HomeAssistantError", (Exception,), {}
+        )
+        modules["voluptuous"].Invalid = type("Invalid", (Exception,), {})
+        modules["homeassistant.helpers.config_validation"].SCRIPT_SCHEMA = lambda x: x
+        modules["homeassistant.helpers"].config_validation = modules[
+            "homeassistant.helpers.config_validation"
+        ]
+        modules["homeassistant.helpers.script"].Script = FakeScript
+        modules["homeassistant.helpers.script"].async_validate_actions_config = validate
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["action_bindings"] = {
+            "event.one": {
+                "long_press_start": [{"action": "hold"}],
+                "long_press_repeat": [{"action": "repeat"}],
+                "long_press_end": [{"action": "release"}],
+            }
+        }
+        with patch.dict(sys.modules, modules):
+            await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.change("event.one", T0, T1, "long_press")
+        await started.wait()
+        await asyncio.sleep(0.03)
+        self.assertEqual(calls, [("hold", "long_press_start")])
+        self.change("event.one", T1, T2, "long_release")
+        await cancelled.wait()
+        await asyncio.sleep(0)
+        self.assertEqual(calls[-1], ("release", "long_press_end"))
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options.pop("action_bindings")
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+
+    async def test_repeat_sequence_runs_and_unload_cancels_it(self):
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        class FakeScript:
+            async def async_run(self, variables):
+                self.event = variables["button_press"]
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+
+        script = FakeScript()
+        controller = self.hass.data["button_press_controller"]["test"]
+        controller._scripts[("event.one", "long_press_repeat")] = script
+        self.change("event.one", T0, T1, "long_press")
+        await asyncio.wait_for(started.wait(), 1)
+        self.assertEqual(script.event["event_type"], "long_press_repeat")
+        self.assertEqual(script.event["repeat_count"], 1)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.assertTrue(cancelled.is_set())
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+
+    async def test_direct_dimming_stops_after_release(self):
+        calls = []
+
+        async def service(domain, action, data, **kwargs):
+            calls.append((domain, action, data))
+
+        self.hass.services = types.SimpleNamespace(async_call=service)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["light_bindings"] = {
+            "event.one": {
+                "long_press_start": {"action": "dim_down", "light": "light.room"}
+            }
+        }
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.change("event.one", T0, T1, "long_press")
+        await asyncio.sleep(0.035)
+        self.change("event.one", T1, T2, "long_release")
+        await asyncio.sleep(0)
+        count = len(calls)
+        await asyncio.sleep(0.03)
+        self.assertGreaterEqual(count, 2)
+        self.assertEqual(len(calls), count)
+        self.assertTrue(
+            all(
+                call
+                == (
+                    "light",
+                    "turn_on",
+                    {"entity_id": "light.room", "brightness_step_pct": -10},
+                )
+                for call in calls
+            )
+        )
+
+    async def test_unload_cancels_pending_direct_actions(self):
+        started = asyncio.Event()
+        calls = []
+
+        async def service(domain, action, data, **kwargs):
+            calls.append(action)
+            started.set()
+            await asyncio.Event().wait()
+
+        self.hass.services = types.SimpleNamespace(async_call=service)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["light_bindings"] = {
+            "event.one": {
+                "single_press": {"action": "turn_on", "light": "light.room"},
+                "double_press": {"action": "turn_off", "light": "light.room"},
+            }
+        }
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.change("event.one", T0, T1, "multi_press_1")
+        await started.wait()
+        self.change("event.one", T1, T2, "multi_press_2")
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.assertEqual(calls, ["turn_on"])
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+
+    async def test_slow_dimming_does_not_queue_repeats_after_release(self):
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+
+        async def service(domain, action, data, **kwargs):
+            calls.append(action)
+            started.set()
+            await finish.wait()
+
+        self.hass.services = types.SimpleNamespace(async_call=service)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["light_bindings"] = {
+            "event.one": {
+                "long_press_start": {"action": "dim_up", "light": "light.room"}
+            }
+        }
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.change("event.one", T0, T1, "long_press")
+        await started.wait()
+        await asyncio.sleep(0.035)
+        self.change("event.one", T1, T2, "long_release")
+        finish.set()
+        await asyncio.sleep(0.03)
+        self.assertEqual(calls, ["turn_on"])
+
+    async def test_light_service_error_is_logged_and_next_action_runs(self):
+        calls = []
+
+        async def service(domain, action, data, **kwargs):
+            calls.append(action)
+            if len(calls) == 1:
+                raise RuntimeError("service failed")
+
+        self.hass.services = types.SimpleNamespace(async_call=service)
+        await self.adapter.async_unload_entry(self.hass, self.entry)
+        self.entry.options["light_bindings"] = {
+            "event.one": {
+                "single_press": {"action": "turn_on", "light": "light.room"},
+                "double_press": {"action": "turn_off", "light": "light.room"},
+            }
+        }
+        await self.adapter.async_setup_entry(self.hass, self.entry)
+        with self.assertLogs("bpc_adapter_test", level="ERROR") as logged:
+            self.change("event.one", T0, T1, "multi_press_1")
+            self.change("event.one", T1, T2, "multi_press_2")
+            await asyncio.sleep(0)
+        self.assertEqual(calls, ["turn_on", "turn_off"])
+        self.assertIn("service failed", "\n".join(logged.output))

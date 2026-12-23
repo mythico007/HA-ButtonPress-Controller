@@ -21,12 +21,21 @@ def load_flow():
         "homeassistant.helpers.device_registry",
         "homeassistant.helpers.entity_registry",
         "homeassistant.helpers.selector",
+        "homeassistant.helpers.config_validation",
+        "homeassistant.helpers.script",
         "homeassistant.helpers.trigger",
     ):
         modules[name] = types.ModuleType(name)
     vol = modules["voluptuous"]
     vol.Invalid = type("Invalid", (Exception,), {})
-    vol.Required = vol.Optional = lambda name, **kwargs: name
+
+    class Marker(str):
+        def __new__(cls, name, **kwargs):
+            marker = super().__new__(cls, name)
+            marker.metadata = kwargs
+            return marker
+
+    vol.Required = vol.Optional = Marker
     vol.Schema = lambda value: value
     vol.All = lambda *values: values
     vol.Coerce = vol.Range = lambda *args, **kwargs: None
@@ -70,9 +79,17 @@ def load_flow():
             domain="event", platform="zha", disabled=False, entity_id="event.zigbee"
         )
     ]
-    for name in ("DeviceSelector", "SelectSelector", "TriggerSelector"):
+    for name in (
+        "ActionSelector",
+        "ColorRGBSelector",
+        "DeviceSelector",
+        "EntitySelector",
+        "SelectSelector",
+        "TriggerSelector",
+    ):
         setattr(selectors, name, lambda *args, **kwargs: object())
     selectors.SelectSelectorConfig = lambda **kwargs: kwargs
+    selectors.EntitySelectorConfig = lambda **kwargs: kwargs
     selectors.SelectSelectorMode = types.SimpleNamespace(
         DROPDOWN="dropdown", LIST="list"
     )
@@ -86,6 +103,18 @@ def load_flow():
         return triggers
 
     modules["homeassistant.helpers.trigger"].async_validate_trigger_config = validate
+    modules["homeassistant.helpers.config_validation"].SCRIPT_SCHEMA = lambda x: x
+
+    async def validate_actions(hass, actions):
+        if not isinstance(actions, list) or any(
+            action.get("bad") for action in actions
+        ):
+            raise vol.Invalid("invalid")
+        return actions
+
+    modules[
+        "homeassistant.helpers.script"
+    ].async_validate_actions_config = validate_actions
     modules["bpc_adapter_test"] = adapter
     name = "bpc_adapter_test.config_flow"
     spec = importlib.util.spec_from_file_location(name, ROOT / "config_flow.py")
@@ -170,6 +199,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         flow.config_entry = types.SimpleNamespace(
             data={
                 "source": "trigger",
+                "device_id": "device",
                 "buttons": ["button_1", "button_2"],
                 "triggers": {
                     "button_1": {
@@ -184,7 +214,9 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             },
             options={},
         )
-        await flow.async_step_init({"timeout": 30, "button": "button_1"})
+        form = await flow.async_step_init({"timeout": 30, "button": "button_1"})
+        self.assertEqual(form["description_placeholders"]["device_id"], "device")
+        self.assertEqual(form["description_placeholders"]["button_id"], "button_1")
         result = await flow.async_step_button(
             {
                 "repeat_mode": "fixed",
@@ -196,3 +228,203 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["data"]["triggers"]["button_1"]["button_name"], "New")
         self.assertEqual(result["data"]["triggers"]["button_2"]["button_name"], "B")
+
+    async def test_options_detect_one_new_button_press(self):
+        module = load_flow()
+        flow = module.ButtonPressOptionsFlow()
+        buttons = {
+            "event.one": types.SimpleNamespace(last_event_time=None),
+            "event.two": types.SimpleNamespace(last_event_time="earlier"),
+        }
+        controller = types.SimpleNamespace(buttons=buttons)
+        flow.hass = types.SimpleNamespace(data={module.DOMAIN: {"entry": controller}})
+        flow.config_entry = types.SimpleNamespace(
+            entry_id="entry",
+            data={"device_id": "device", "buttons": list(buttons)},
+            options={},
+        )
+        form = await flow.async_step_init()
+        self.assertIn("<svg ", form["description_placeholders"]["layout"])
+        result = await flow.async_step_init({"timeout": 30, "detect_button": True})
+        self.assertEqual(result["errors"]["base"], "no_button_detected")
+        buttons["event.two"].last_event_time = "later"
+        result = await flow.async_step_init({"timeout": 30, "detect_button": True})
+        self.assertEqual(result["step_id"], "init")
+        fields = {str(key): key for key in result["data_schema"]}
+        self.assertEqual(fields["button"].metadata["default"], "event.two")
+        self.assertEqual(fields["timeout"].metadata["default"], 30)
+        self.assertFalse(fields["detect_button"].metadata["default"])
+        result = await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        self.assertEqual(result["step_id"], "button")
+        self.assertEqual(result["description_placeholders"]["button"], "01 · event.one")
+
+    async def test_detection_rejects_multiple_presses_and_controller_reload(self):
+        module = load_flow()
+        flow = module.ButtonPressOptionsFlow()
+        buttons = {
+            "event.one": types.SimpleNamespace(last_event_time=None),
+            "event.two": types.SimpleNamespace(last_event_time=None),
+        }
+        controller = types.SimpleNamespace(buttons=buttons)
+        flow.hass = types.SimpleNamespace(data={module.DOMAIN: {"entry": controller}})
+        flow.config_entry = types.SimpleNamespace(
+            entry_id="entry",
+            data={"device_id": "device", "buttons": list(buttons)},
+            options={},
+        )
+        await flow.async_step_init()
+        buttons["event.one"].last_event_time = "first"
+        buttons["event.two"].last_event_time = "second"
+        result = await flow.async_step_init({"timeout": 30, "detect_button": True})
+        self.assertEqual(result["errors"]["base"], "multiple_buttons_detected")
+        flow.hass.data[module.DOMAIN]["entry"] = types.SimpleNamespace(buttons=buttons)
+        result = await flow.async_step_init({"timeout": 30, "detect_button": True})
+        self.assertEqual(result["errors"]["base"], "button_detection_unavailable")
+        buttons["event.one"].last_event_time = "third"
+        result = await flow.async_step_init({"timeout": 30, "detect_button": True})
+        self.assertEqual(result["step_id"], "init")
+        fields = {str(key): key for key in result["data_schema"]}
+        self.assertEqual(fields["button"].metadata["default"], "event.one")
+        result = await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        self.assertEqual(result["step_id"], "button")
+        self.assertEqual(result["description_placeholders"]["button"], "01 · event.one")
+
+    async def test_configure_and_remove_direct_light_without_losing_other_bindings(
+        self,
+    ):
+        module = load_flow()
+        flow = module.ButtonPressOptionsFlow()
+        flow.hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(
+                get=lambda entity_id: object() if entity_id == "light.test" else None
+            )
+        )
+        flow.config_entry = types.SimpleNamespace(
+            data={"device_id": "device", "buttons": ["event.one", "event.two"]},
+            options={
+                "light_bindings": {
+                    "event.two": {
+                        "single_press": {"action": "turn_on", "light": "light.other"}
+                    }
+                }
+            },
+        )
+        await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        result = await flow.async_step_button(
+            {
+                "repeat_mode": "fixed",
+                "interval": 500,
+                "max_repeats": 3,
+                "configure_light": True,
+            }
+        )
+        self.assertEqual(result["step_id"], "light_gesture")
+        result = await flow.async_step_light_gesture({"gesture": "long_press_start"})
+        self.assertEqual(result["step_id"], "light_action")
+        result = await flow.async_step_light_action({"action": "dim_up"})
+        self.assertEqual(result["errors"]["base"], "invalid_light")
+        result = await flow.async_step_light_action(
+            {"action": "dim_up", "light": "light.test"}
+        )
+        options = result["data"]
+        self.assertEqual(
+            options["light_bindings"]["event.one"]["long_press_start"],
+            {"action": "dim_up", "light": "light.test"},
+        )
+        self.assertIn("event.two", options["light_bindings"])
+        flow.config_entry.options = options
+        await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        await flow.async_step_button(
+            {
+                "repeat_mode": "fixed",
+                "interval": 500,
+                "max_repeats": 3,
+                "configure_light": True,
+            }
+        )
+        await flow.async_step_light_gesture({"gesture": "long_press_start"})
+        result = await flow.async_step_light_action({"action": "none"})
+        self.assertNotIn("event.one", result["data"]["light_bindings"])
+        self.assertIn("event.two", result["data"]["light_bindings"])
+
+    async def test_light_parameters_and_actions_are_independently_configurable(self):
+        module = load_flow()
+        flow = module.ButtonPressOptionsFlow()
+        flow.hass = types.SimpleNamespace(
+            states=types.SimpleNamespace(get=lambda entity_id: object())
+        )
+        flow.config_entry = types.SimpleNamespace(
+            data={"device_id": "device", "buttons": ["event.one"]}, options={}
+        )
+        await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        settings = {"repeat_mode": "fixed", "interval": 500, "max_repeats": 3}
+        await flow.async_step_button({**settings, "configure_light": True})
+        await flow.async_step_light_gesture({"gesture": "single_press"})
+        result = await flow.async_step_light_action(
+            {"action": "turn_on", "light": "light.test", "configure_parameters": True}
+        )
+        self.assertEqual(result["step_id"], "light_parameters")
+        result = await flow.async_step_light_parameters(
+            {"color_mode": "rgb_color", "brightness_pct": 45, "rgb_color": [1, 2, 3]}
+        )
+        self.assertEqual(
+            result["data"]["light_bindings"]["event.one"]["single_press"]["light_data"],
+            {"brightness_pct": 45, "rgb_color": [1, 2, 3]},
+        )
+        flow.config_entry.options = result["data"]
+        await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        await flow.async_step_button({**settings, "configure_actions": True})
+        await flow.async_step_actions_gesture({"gesture": "long_press_repeat"})
+        result = await flow.async_step_actions({"actions": [{"bad": True}]})
+        self.assertEqual(result["errors"]["base"], "invalid_actions")
+        actions = [{"action": "scene.turn_on", "target": {"entity_id": "scene.room"}}]
+        result = await flow.async_step_actions({"actions": actions})
+        self.assertEqual(
+            result["data"]["action_bindings"]["event.one"]["long_press_repeat"], actions
+        )
+        self.assertIn("single_press", result["data"]["light_bindings"]["event.one"])
+        flow.config_entry.options = result["data"]
+        await flow.async_step_init({"timeout": 30, "button": "event.one"})
+        await flow.async_step_button({**settings, "configure_actions": True})
+        await flow.async_step_actions_gesture({"gesture": "long_press_repeat"})
+        result = await flow.async_step_actions({"actions": []})
+        self.assertEqual(result["data"]["action_bindings"], {})
+        self.assertIn("event.one", result["data"]["light_bindings"])
+
+    async def test_light_parameter_color_switch_and_reset(self):
+        module = load_flow()
+        flow = module.ButtonPressOptionsFlow()
+        flow._button_id = "event.one"
+        flow._gesture = "single_press"
+        flow._pending_options = {
+            "light_bindings": {
+                "event.one": {
+                    "single_press": {
+                        "action": "turn_on",
+                        "light": "light.test",
+                        "light_data": {"rgb_color": [10, 20, 30], "brightness_pct": 25},
+                    }
+                }
+            }
+        }
+        result = await flow.async_step_light_parameters(
+            {"color_mode": "color_temp_kelvin"}
+        )
+        self.assertEqual(result["errors"]["base"], "color_value_required")
+        result = await flow.async_step_light_parameters(
+            {
+                "color_mode": "color_temp_kelvin",
+                "rgb_color": [10, 20, 30],
+                "color_temp_kelvin": 3000,
+                "brightness_pct": 25,
+            }
+        )
+        self.assertEqual(
+            result["data"]["light_bindings"]["event.one"]["single_press"]["light_data"],
+            {"color_temp_kelvin": 3000, "brightness_pct": 25},
+        )
+        result = await flow.async_step_light_parameters({"clear_parameters": True})
+        self.assertEqual(
+            result["data"]["light_bindings"]["event.one"]["single_press"]["light_data"],
+            {},
+        )

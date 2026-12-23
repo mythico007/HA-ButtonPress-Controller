@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
+from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial
 
@@ -15,9 +17,15 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .button_controller import Button, Settings
 from .const import (
+    ACTION_GESTURES,
+    CONF_ACTION,
+    CONF_ACTION_BINDINGS,
     CONF_BUTTONS,
     CONF_DEVICE_ID,
     CONF_INTERVAL,
+    CONF_LIGHT,
+    CONF_LIGHT_BINDINGS,
+    CONF_LIGHT_DATA,
     CONF_MAX_REPEATS,
     CONF_REPEAT_MODE,
     CONF_SOURCE,
@@ -37,6 +45,8 @@ from .lovelace_resource import get_resource_manager
 
 SIGNAL_UPDATE = f"{DOMAIN}_update"
 _LOGGER = logging.getLogger(__name__)
+_MAX_QUEUED_LIGHT_ACTIONS = 16
+_MAX_ACTION_TASKS = 64
 
 
 class Controller:
@@ -51,6 +61,16 @@ class Controller:
         self.source = entry.data.get(CONF_SOURCE, SOURCE_ENTITY)
         self._active = False
         options = entry.options
+        self._light_bindings = options.get(CONF_LIGHT_BINDINGS, {})
+        if not isinstance(self._light_bindings, dict):
+            _LOGGER.error("Invalid direct light bindings in %s", entry.title)
+            self._light_bindings = {}
+        self._light_queues: dict[str, deque] = {}
+        self._light_tasks: dict[str, asyncio.Task] = {}
+        self._hold_sequences: dict[str, int] = {}
+        self._scripts = {}
+        self._action_tasks: set[asyncio.Task] = set()
+        self._hold_action_tasks: dict[str, asyncio.Task] = {}
         for entity_id in entry.data[CONF_BUTTONS]:
             config = options.get(CONF_BUTTONS, {}).get(entity_id, {})
             settings = Settings(
@@ -74,17 +94,179 @@ class Controller:
     @callback
     def emit(self, entity_id: str, event_type: str, count: int) -> None:
         self.sequence += 1
-        self.hass.bus.async_fire(
-            EVENT_TYPE,
-            {
-                "device_id": self.entry.data[CONF_DEVICE_ID],
-                "button_id": entity_id,
-                "event_type": event_type,
-                "timestamp": datetime.now(UTC).isoformat(),
-                "sequence_number": self.sequence,
-                "repeat_count": count,
-            },
+        event_data = {
+            "device_id": self.entry.data[CONF_DEVICE_ID],
+            "button_id": entity_id,
+            "event_type": event_type,
+            "timestamp": datetime.now(UTC).isoformat(),
+            "sequence_number": self.sequence,
+            "repeat_count": count,
+        }
+        self.hass.bus.async_fire(EVENT_TYPE, event_data)
+        if event_type == "long_press_start":
+            self._hold_sequences[entity_id] = self.sequence
+        elif event_type == "long_press_end":
+            self._hold_sequences.pop(entity_id, None)
+        self._queue_light_action(entity_id, event_type)
+        self._run_configured_action(entity_id, event_type, event_data)
+
+    async def async_prepare_actions(self) -> None:
+        """Validate saved sequences and prepare Home Assistant script runners."""
+        bindings = self.entry.options.get(CONF_ACTION_BINDINGS, {})
+        if not bindings:
+            return
+        import voluptuous as vol
+        from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+        from homeassistant.helpers import config_validation as cv
+        from homeassistant.helpers.script import Script, async_validate_actions_config
+
+        if not isinstance(bindings, dict):
+            raise ConfigEntryNotReady("Invalid action bindings")
+        for button_id, gestures in bindings.items():
+            if button_id not in self.buttons or not isinstance(gestures, dict):
+                raise ConfigEntryNotReady(f"Invalid action bindings for {button_id}")
+            for gesture, actions in gestures.items():
+                if gesture not in ACTION_GESTURES:
+                    raise ConfigEntryNotReady(f"Invalid action gesture {gesture}")
+                try:
+                    validated = await async_validate_actions_config(
+                        self.hass, cv.SCRIPT_SCHEMA(deepcopy(actions))
+                    )
+                except (vol.Invalid, HomeAssistantError, ValueError) as err:
+                    raise ConfigEntryNotReady(
+                        f"Invalid actions for {button_id} / {gesture}: {err}"
+                    ) from err
+                if validated:
+                    self._scripts[(button_id, gesture)] = Script(
+                        self.hass,
+                        validated,
+                        f"{self.entry.title} {button_id} {gesture}",
+                        DOMAIN,
+                        script_mode="parallel",
+                        max_runs=_MAX_ACTION_TASKS,
+                        logger=_LOGGER,
+                    )
+
+    @callback
+    def _run_configured_action(
+        self, button_id: str, event_type: str, data: dict
+    ) -> None:
+        if not self._active:
+            return
+        previous = self._hold_action_tasks.get(button_id)
+        if event_type != "long_press_repeat" and previous and not previous.done():
+            previous.cancel()
+        if event_type == "long_press_repeat" and previous and not previous.done():
+            return
+        script = self._scripts.get((button_id, event_type))
+        if script is None:
+            return
+        if len(self._action_tasks) >= _MAX_ACTION_TASKS:
+            _LOGGER.warning("Action task limit reached for %s", self.entry.title)
+            return
+        task = asyncio.create_task(self._execute_script(script, data))
+        self._action_tasks.add(task)
+        task.add_done_callback(self._action_tasks.discard)
+        if event_type in ("long_press_start", "long_press_repeat"):
+            self._hold_action_tasks[button_id] = task
+
+    async def _execute_script(self, script, data: dict) -> None:
+        try:
+            await script.async_run({"button_press": data})
+        except Exception:
+            _LOGGER.exception(
+                "Action sequence failed for %s / %s",
+                data["button_id"],
+                data["event_type"],
+            )
+
+    @callback
+    def _queue_light_action(self, button_id: str, event_type: str) -> None:
+        if not self._active:
+            return
+        repeat = event_type == "long_press_repeat"
+        gesture = "long_press_start" if repeat else event_type
+        button_bindings = self._light_bindings.get(button_id, {})
+        if not isinstance(button_bindings, dict):
+            _LOGGER.error("Invalid direct light bindings for button %s", button_id)
+            return
+        binding = button_bindings.get(gesture)
+        if not binding:
+            return
+        if not isinstance(binding, dict):
+            _LOGGER.error(
+                "Invalid direct light binding for %s / %s", button_id, gesture
+            )
+            return
+        light, action = binding.get(CONF_LIGHT), binding.get(CONF_ACTION)
+        if repeat and action not in ("dim_up", "dim_down"):
+            return
+        if (
+            not isinstance(light, str)
+            or not light.startswith("light.")
+            or action not in ("toggle", "turn_on", "turn_off", "dim_up", "dim_down")
+        ):
+            _LOGGER.error(
+                "Invalid direct light binding for %s / %s", button_id, gesture
+            )
+            return
+        task = self._light_tasks.get(light)
+        if repeat and task is not None and not task.done():
+            return
+        queue = self._light_queues.setdefault(light, deque())
+        if len(queue) >= _MAX_QUEUED_LIGHT_ACTIONS:
+            _LOGGER.warning("Direct light action queue is full for %s", light)
+            return
+        light_data = binding.get(CONF_LIGHT_DATA, {})
+        if not isinstance(light_data, dict):
+            _LOGGER.error(
+                "Invalid direct light parameters for %s / %s", button_id, gesture
+            )
+            return
+        queue.append(
+            (
+                button_id,
+                action,
+                repeat,
+                self._hold_sequences.get(button_id),
+                dict(light_data),
+            )
         )
+        if task is None or task.done():
+            self._light_tasks[light] = asyncio.create_task(
+                self._run_light_actions(light, queue)
+            )
+
+    async def _run_light_actions(self, light: str, queue: deque) -> None:
+        try:
+            while self._active and queue:
+                button_id, action, repeat, hold_sequence, light_data = queue.popleft()
+                if repeat and (
+                    self.buttons[button_id].state != "HOLDING"
+                    or self._hold_sequences.get(button_id) != hold_sequence
+                ):
+                    continue
+                service = "turn_on" if action in ("dim_up", "dim_down") else action
+                data = {"entity_id": light}
+                if action in ("turn_on", "toggle"):
+                    data.update(light_data)
+                if action in ("dim_up", "dim_down"):
+                    data["brightness_step_pct"] = 10 if action == "dim_up" else -10
+                try:
+                    await self.hass.services.async_call(
+                        "light", service, data, blocking=True
+                    )
+                except Exception:
+                    _LOGGER.exception(
+                        "Direct light action %s failed for %s (button %s)",
+                        action,
+                        light,
+                        button_id,
+                    )
+        finally:
+            if self._light_tasks.get(light) is asyncio.current_task():
+                self._light_tasks.pop(light, None)
+                self._light_queues.pop(light, None)
 
     @callback
     def state_changed(self, event) -> None:
@@ -183,11 +365,23 @@ class Controller:
         for unsubscribe in self._unsubscribers:
             unsubscribe()
         self._unsubscribers.clear()
-        return [
+        tasks = [
             task
             for button in self.buttons.values()
             if (task := button.stop(reason)) is not None
         ]
+        for task in self._light_tasks.values():
+            task.cancel()
+            tasks.append(task)
+        self._light_tasks.clear()
+        self._light_queues.clear()
+        for task in self._action_tasks:
+            task.cancel()
+            tasks.append(task)
+        self._action_tasks.clear()
+        self._hold_action_tasks.clear()
+        self._hold_sequences.clear()
+        return tasks
 
     def diagnostics(self) -> dict:
         definitions = self.entry.options.get(
@@ -205,11 +399,12 @@ class Controller:
             "buttons": {
                 key: {
                     **button.diagnostics(),
+                    "number": index,
                     "source_type": self.source,
                     "source_entity": key if self.source == SOURCE_ENTITY else None,
                     "label": definitions.get(key, {}).get("button_name", key),
                 }
-                for key, button in self.buttons.items()
+                for index, (key, button) in enumerate(self.buttons.items(), start=1)
             },
         }
 
@@ -245,6 +440,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = controller
     controller.start()
     try:
+        await controller.async_prepare_actions()
         await controller.async_attach_triggers()
         await get_resource_manager(hass).async_register()
     except BaseException:

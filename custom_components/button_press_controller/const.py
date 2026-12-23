@@ -13,6 +13,22 @@ CONF_TRIGGERS = "triggers"
 CONF_BUTTON_COUNT = "button_count"
 CONF_BUTTON_NAME = "button_name"
 CONF_NAME = "name"
+CONF_LIGHT_BINDINGS = "light_bindings"
+CONF_LIGHT = "light"
+CONF_ACTION = "action"
+CONF_GESTURE = "gesture"
+CONF_ACTION_BINDINGS = "action_bindings"
+CONF_ACTIONS = "actions"
+CONF_LIGHT_DATA = "light_data"
+LIGHT_GESTURES = (
+    "single_press",
+    "double_press",
+    "triple_press",
+    "long_press_start",
+    "long_press_end",
+)
+ACTION_GESTURES = (*LIGHT_GESTURES[:4], "long_press_repeat", "long_press_end")
+LIGHT_ACTIONS = ("none", "toggle", "turn_on", "turn_off", "dim_up", "dim_down")
 SOURCE_ENTITY = "entity"
 SOURCE_TRIGGER = "trigger"
 TRIGGER_EVENTS = (

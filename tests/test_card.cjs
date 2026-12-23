@@ -26,7 +26,7 @@ function setup() {
     window: {},
     crypto: require("node:crypto").webcrypto,
     CustomEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
-    Intl, Date,
+    Intl, Date, setTimeout,
   };
   const file = path.join(__dirname, "..", "custom_components", "button_press_controller",
     "frontend", "button-press-controller-card.js");
@@ -104,6 +104,57 @@ test("trigger-based buttons show their configured names and unknown connectivity
   assert.match(card.shadowRoot.innerHTML, / disabled/);
 });
 
+test("card and editor select the configured language with English fallback", () => {
+  const Card = setup();
+  for (const component of [new Card(), Card.getConfigElement()]) {
+    for (const [language, expected] of [
+      ["de", "Licht einrichten"], ["de-CH", "Licht einrichten"],
+      ["DE_de", "Licht einrichten"], ["en-GB", "Set up a light"],
+      ["fr", "Set up a light"], [undefined, "Set up a light"],
+    ]) {
+      component._hass = { language };
+      assert.equal(component._t.setupLight, expected);
+    }
+  }
+});
+
+test("card formats event dates for regional language identifiers", () => {
+  const Card = setup();
+  const card = new Card();
+  card.setConfig({});
+  card._devices = [{ device_id: "one", name: "Remote", connected: true,
+    buttons: { button_1: { source_type: "trigger", available: true, state: "IDLE",
+      last_event: "single_press", last_event_time: "2026-01-01T10:00:00Z" } } }];
+  card._hass = { language: "de_DE", states: {} };
+  card._render();
+  assert.match(card.shadowRoot.innerHTML, /Einfach gedrückt/);
+});
+
+test("card editor preserves an open device selector until focus leaves", async () => {
+  const Card = setup();
+  const editor = Card.getConfigElement();
+  const handlers = {};
+  editor.shadowRoot.getElementById = (id) => ({
+    addEventListener: (type, handler) => { handlers[`${id}:${type}`] = handler; },
+  });
+  editor._hass = { language: "de" };
+  editor._devices = [{ device_id: "one", name: "Erster" }, { device_id: "two", name: "Zweiter" }];
+  editor.setConfig({});
+  const original = editor.shadowRoot.innerHTML;
+  editor.shadowRoot.activeElement = { id: "device" };
+  editor._devices = [...editor._devices, { device_id: "three", name: "Dritter" }];
+  editor._render();
+  assert.equal(editor.shadowRoot.innerHTML, original);
+  handlers["device:change"]({ target: { value: "two" } });
+  assert.equal(editor._config.device_id, "two");
+  assert.equal(editor.events.at(-1).detail.config.device_id, "two");
+  editor.shadowRoot.activeElement = null;
+  handlers["device:blur"]();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(editor.shadowRoot.innerHTML, /Dritter/);
+  assert.match(editor.shadowRoot.innerHTML, /value="two" selected/);
+});
+
 function wizardCard() {
   const Card = setup();
   const card = new Card();
@@ -121,6 +172,17 @@ function wizardCard() {
   card._renderWizard = () => {};
   return card;
 }
+
+test("open light wizard refreshes when Home Assistant language changes", () => {
+  const card = wizardCard();
+  card._config = {};
+  card._wizardLanguage = "en";
+  let renders = 0;
+  card._renderWizard = () => { renders++; };
+  card._hass.language = "de";
+  card._render();
+  assert.equal(renders, 1);
+});
 
 test("wizard saves one editable event-based automation and prevents concurrent submissions", async () => {
   const card = wizardCard();
@@ -180,6 +242,24 @@ test("wizard learns new button events but ignores existing snapshots", () => {
   } }];
   card._onDevices(updated, previous);
   assert.equal(card._wizard.buttonId, "button_2");
+});
+
+test("wizard highlights the learned numbered button in the symbolic overview", () => {
+  const card = wizardCard();
+  const render = Object.getPrototypeOf(card)._renderWizard.bind(card);
+  const dialog = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+  card.shadowRoot.getElementById = () => dialog;
+  card._wizard.step = 0;
+  card._devices[0].buttons.button_2.number = 4;
+  card._renderWizard = render;
+  const previous = card._devices;
+  const updated = [{ ...previous[0], buttons: { ...previous[0].buttons,
+    button_2: { ...previous[0].buttons.button_2, last_event_time: "2026-01-01T10:00:00Z" },
+  } }];
+  card._devices = updated;
+  card._onDevices(updated, previous);
+  assert.match(dialog.innerHTML, /data-button="button_2" aria-pressed="true"><b>04<\/b>/);
+  assert.match(dialog.innerHTML, /value="button_2" selected>04 · Right/);
 });
 
 test("failed or invalid saves are visible and never automatically retried", async () => {

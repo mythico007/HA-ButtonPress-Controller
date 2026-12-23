@@ -8,7 +8,7 @@
       },
       "buttons": {
         "title": "Tastenentitäten auswählen",
-        "description": "Die automatisch ermittelten Ereignisentitäten bestätigen. Jede ausgewählte Entität entspricht einer unabhängigen Taste.",
+        "description": "Die automatisch ermittelten Ereignisentitäten bestätigen. Jede ausgewählte Entität entspricht einer unabhängigen Taste.\n\n{layout}\n\nDie symbolische Übersicht zeigt bis zu 32 Einträge, nicht ihre physische Anordnung. Die Nummern werden der endgültigen Auswahl zugewiesen und können sich ändern, wenn Entitäten abgewählt werden.",
         "data": {"buttons": "Tasten-Ereignisentitäten"}
       },
       "trigger_count": {
@@ -42,16 +42,19 @@
     "step": {
       "init": {
         "title": "Geräte- und Tasteneinstellungen",
-        "data": {"timeout": "Sicherheits-Timeout (Sekunden)", "button": "Zu konfigurierende Taste"},
+        "description": "{layout}\n\nDie symbolische Übersicht zeigt bis zu 32 Tasten in Controller-Reihenfolge, nicht ihre physische Anordnung. Unten eine Taste auswählen oder genau eine Taste drücken, Erkennung aktivieren und fortfahren. Die erkannte Taste wird zur Bestätigung in der Auswahlliste angezeigt. Beim Drücken können vorhandene Automationen ausgeführt werden.",
+        "data": {"timeout": "Sicherheits-Timeout (Sekunden)", "button": "Zu konfigurierende Taste", "detect_button": "Gedrückte Taste erkennen"},
         "data_description": {"timeout": "Maximale Dauer für alle Tasten, auch im Modus „Feste Anzahl“."}
       },
       "button": {
         "title": "Taste konfigurieren",
-        "description": "Wiederholungseinstellungen für {button}.",
+        "description": "Wiederholungseinstellungen für {button}.\n\nFür beliebige Automationen den [Home-Assistant-Automationseditor öffnen](/config/automation/edit/new). Für diese Taste einen Ereignis-Auslöser mit dem Ereignistyp `button_press_controller_event` und den Ereignisdaten `device_id: {device_id}`, `button_id: {button_id}` sowie dem gewünschten `event_type` (zum Beispiel `single_press`) hinzufügen. Diese Tasteneinstellungen vor dem Verlassen speichern.",
         "data": {
           "repeat_mode": "Wiederholungsmodus",
           "interval": "Wiederholungsintervall (Millisekunden)",
           "max_repeats": "Maximale Wiederholungen",
+          "configure_light": "Direkte Lichtsteuerung hinzufügen oder bearbeiten",
+          "configure_actions": "Aktionsfolge hinzufügen oder bearbeiten",
           "button_name": "Tastenname",
           "single_press": "Trigger für einfachen Tastendruck",
           "double_press": "Trigger für doppelten Tastendruck",
@@ -62,11 +65,54 @@
         "data_description": {
           "max_repeats": "Wird bei „Feste Anzahl“ und „Bis zum Loslassen (begrenzt)“ verwendet."
         }
+      },
+      "light_gesture": {
+        "title": "Tastendruck auswählen",
+        "description": "Die Geste auswählen, deren direkte Lichtaktion hinzugefügt, geändert oder entfernt werden soll. Andere Gesten bleiben unverändert.",
+        "data": {"gesture": "Tastendruck"}
+      },
+      "light_action": {
+        "title": "Direkte Lichtsteuerung konfigurieren",
+        "description": "Die Integration steuert das ausgewählte Licht direkt. Beim Beginn eines langen Tastendrucks wird gemäß den Tasteneinstellungen wiederholt gedimmt; das Licht muss dimmbar sein. „Keine“ entfernt die Aktion für diese Geste. Bereits vorhandene Automationen für dieselbe Aktion deaktivieren, um Doppelausführungen zu vermeiden.",
+        "data": {"action": "Lichtaktion", "light": "Licht", "configure_parameters": "Helligkeit, Farbe oder weitere Einschaltwerte festlegen"},
+        "data_description": {"configure_parameters": "Für Einschalten und Umschalten verfügbar. Ohne Auswahl bleiben vorhandene Werte erhalten."}
+      },
+      "light_parameters": {
+        "title": "Einschaltwerte",
+        "description": "Einen Farbmodus und dessen Wert auswählen. Die übrigen Felder sind optional. Die Leuchte muss die gewählten Optionen unterstützen. Zum Entfernen gespeicherter Werte zunächst alle Werte löschen und die gewünschten Werte erneut konfigurieren.",
+        "data": {"color_mode": "Farbmodus", "brightness_pct": "Helligkeit (%)", "rgb_color": "Farbe", "color_temp_kelvin": "Farbtemperatur (K)", "transition": "Übergang (Sekunden)", "effect": "Effektname", "clear_parameters": "Alle Werte löschen"}
+      },
+      "actions_gesture": {
+        "title": "Tastendruck für Aktionen auswählen",
+        "description": "Eine Geste auswählen. Für Beginn, Wiederholung und Loslassen gibt es getrennte Aktionsfolgen.",
+        "data": {"gesture": "Tastendruck"}
+      },
+      "actions": {
+        "title": "Aktionen konfigurieren",
+        "description": "Eine Aktionsfolge mit dem Home-Assistant-Aktionseditor erstellen. Eine leere Folge entfernt die Zuordnung. Direkte Lichtsteuerung und vorhandene Automationen laufen unabhängig und können Aktionen doppelt ausführen. Wiederholungen werden übersprungen, solange eine vorherige Halteaktion läuft; Loslassen bricht die laufende Halteaktion ab.",
+        "data": {"actions": "Aktionsfolge"}
       }
+    },
+    "error": {
+      "select_button": "Eine Taste auswählen oder die Tastenerkennung aktivieren.",
+      "button_detection_unavailable": "Die Tastenerkennung ist nicht verfügbar oder der Controller wurde neu geladen. Erneut versuchen oder eine Taste manuell auswählen.",
+      "no_button_detected": "Kein Tastendruck erkannt. Eine Taste drücken und erneut versuchen.",
+      "multiple_buttons_detected": "Mehrere Tasten wurden gedrückt. Nur die gewünschte Taste drücken und erneut versuchen.",
+      "invalid_light_action": "Eine gültige Lichtaktion auswählen.",
+      "invalid_light": "Eine vorhandene Licht-Entität auswählen.",
+      "choose_one_configuration": "Entweder Lichtsteuerung oder Aktionsfolge auswählen, nicht beides.",
+      "parameters_not_available": "Einschaltwerte sind nur für Einschalten und Umschalten verfügbar.",
+      "invalid_color_mode": "Einen gültigen Farbmodus auswählen.",
+      "color_value_required": "Einen Wert für den gewählten Farbmodus eingeben.",
+      "invalid_gesture": "Einen gültigen Tastendruck auswählen.",
+      "invalid_actions": "Eine gültige Home-Assistant-Aktionsfolge eingeben."
     }
   },
   "selector": {
     "source": {"options": {"entity": "Ereignisentitäten", "trigger": "Home-Assistant-Trigger"}},
+    "gesture": {"options": {"single_press": "Einfacher Tastendruck", "double_press": "Doppelter Tastendruck", "triple_press": "Dreifacher Tastendruck", "long_press_start": "Langer Tastendruck", "long_press_repeat": "Wiederholung beim Halten", "long_press_end": "Loslassen"}},
+    "light_action": {"options": {"none": "Keine", "toggle": "Umschalten", "turn_on": "Einschalten", "turn_off": "Ausschalten", "dim_up": "Heller dimmen (+10 %)", "dim_down": "Dunkler dimmen (−10 %)"}},
+    "color_mode": {"options": {"none": "Keine Farbeinstellung", "rgb_color": "Farbe", "color_temp_kelvin": "Farbtemperatur"}},
     "repeat_mode": {
       "options": {
         "fixed": "Feste Anzahl",
