@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Configurable long-press repeat effects that adjust brightness while cycling RGB colors, transitioning between two RGB colors, or changing color temperature on compatible lights.
+
 ## 0.4.0
 
 ### Added

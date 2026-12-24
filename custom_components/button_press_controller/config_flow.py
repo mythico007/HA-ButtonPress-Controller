@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from copy import deepcopy
 from html import escape
 from typing import Any
@@ -19,6 +20,7 @@ from homeassistant.helpers.script import async_validate_actions_config
 from homeassistant.helpers.trigger import async_validate_trigger_config
 
 from .actions import (
+    LIGHT_EFFECTS,
     LIGHT_PREDEFINED,
     PREDEFINED_KINDS,
     SWITCH_PREDEFINED,
@@ -67,8 +69,75 @@ from .const import (
     SOURCE_ZWAVE,
     TRIGGER_EVENTS,
 )
+from .light_effect import supports_transition
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _supports_light_effect(state, action: str) -> bool:
+    modes = set(getattr(state, "attributes", {}).get("supported_color_modes") or [])
+    if action == "temperature_gradient":
+        return "color_temp" in modes
+    return bool(modes.intersection({"hs", "xy", "rgb", "rgbw", "rgbww"}))
+
+
+def _valid_effect_params(state, action: str, params: dict) -> bool:
+    step = params.get("effect_brightness_step")
+    steps = params.get("steps")
+    if (
+        isinstance(step, bool)
+        or not isinstance(step, int)
+        or not -100 <= step <= 100
+        or step == 0
+        or isinstance(steps, bool)
+        or not isinstance(steps, int)
+        or not 1 <= steps <= 100
+    ):
+        return False
+    transition = params.get("transition", 0)
+    if (
+        isinstance(transition, bool)
+        or not isinstance(transition, (int, float))
+        or not math.isfinite(transition)
+        or not 0 <= transition <= 3600
+    ):
+        return False
+    if transition > 0 and not supports_transition(getattr(state, "attributes", {})):
+        return False
+    if action == "rgb_gradient":
+        colors = (params.get("start_color"), params.get("end_color"))
+        return all(
+            isinstance(color, (list, tuple))
+            and len(color) == 3
+            and all(
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and 0 <= value <= 255
+                for value in color
+            )
+            and any(color)
+            for color in colors
+        ) and tuple(colors[0]) != tuple(colors[1])
+    if action == "temperature_gradient":
+        attrs = getattr(state, "attributes", {})
+        low = attrs.get("min_color_temp_kelvin")
+        high = attrs.get("max_color_temp_kelvin")
+        start, end = params.get("start_kelvin"), params.get("end_kelvin")
+        return (
+            all(
+                isinstance(value, (int, float)) and not isinstance(value, bool)
+                for value in (low, high)
+            )
+            and isinstance(start, int)
+            and not isinstance(start, bool)
+            and isinstance(end, int)
+            and not isinstance(end, bool)
+            and low <= start <= high
+            and low <= end <= high
+            and start != end
+        )
+    return True
+
 
 _DIGITS = (
     "abcdef",
@@ -831,6 +900,12 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                 errors["base"] = "invalid_entity"
             elif kind in valid_actions and action not in valid_actions[kind]:
                 errors["base"] = "invalid_light_action"
+            elif action in LIGHT_EFFECTS and self._gesture != "long_press_repeat":
+                errors["base"] = "effect_repeat_only"
+            elif action in LIGHT_EFFECTS and not _supports_light_effect(
+                self.hass.states.get(entity_id), action
+            ):
+                errors["base"] = "unsupported_light_effect"
             else:
                 self._entity_id, self._action = entity_id, action
                 if kind == "light" and light_parameters(action):
@@ -847,11 +922,18 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
             )
         }
         if kind in ("light", "switch"):
+            actions = SWITCH_PREDEFINED
+            if kind == "light":
+                actions = (
+                    LIGHT_PREDEFINED
+                    if self._gesture == "long_press_repeat"
+                    else tuple(
+                        item for item in LIGHT_PREDEFINED if item not in LIGHT_EFFECTS
+                    )
+                )
             fields[vol.Required(CONF_ACTION)] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
-                    options=list(
-                        LIGHT_PREDEFINED if kind == "light" else SWITCH_PREDEFINED
-                    ),
+                    options=list(actions),
                     translation_key="predefined_action",
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
@@ -870,17 +952,39 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
         validators = {
             "brightness_pct": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
             "brightness_step": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+            "effect_brightness_step": vol.All(
+                vol.Coerce(int), vol.Range(min=-100, max=100)
+            ),
             "color_temp_kelvin": vol.All(
                 vol.Coerce(int), vol.Range(min=1000, max=100000)
             ),
             "transition": vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
+            "steps": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+            "start_color": selector.ColorRGBSelector(),
+            "end_color": selector.ColorRGBSelector(),
+            "start_kelvin": vol.All(vol.Coerce(int), vol.Range(min=1000, max=100000)),
+            "end_kelvin": vol.All(vol.Coerce(int), vol.Range(min=1000, max=100000)),
         }
-        required = {"brightness_pct", "brightness_step", "color_temp_kelvin"}
+        required = {
+            "brightness_pct",
+            "brightness_step",
+            "color_temp_kelvin",
+            "steps",
+            "effect_brightness_step",
+            "start_color",
+            "end_color",
+            "start_kelvin",
+            "end_kelvin",
+        }
         errors = {}
         if user_input is not None:
             params = {key: user_input[key] for key in relevant if key in user_input}
             if any(key in required and key not in params for key in relevant):
                 errors["base"] = "parameter_required"
+            elif self._action in LIGHT_EFFECTS and not _valid_effect_params(
+                self.hass.states.get(self._entity_id), self._action, params
+            ):
+                errors["base"] = "invalid_effect_parameters"
             else:
                 return self.async_create_entry(
                     title="",
@@ -890,7 +994,12 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                         )
                     ),
                 )
-        defaults = {"brightness_step": 5, "brightness_pct": 100}
+        defaults = {
+            "brightness_step": 5,
+            "effect_brightness_step": -5,
+            "brightness_pct": 100,
+            "steps": 10,
+        }
         fields = {}
         for key in relevant:
             marker = vol.Required if key in required else vol.Optional

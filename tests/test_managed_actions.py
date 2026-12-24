@@ -239,6 +239,73 @@ class ManagedActionTests(unittest.IsolatedAsyncioTestCase):
             "cancelled",
         )
 
+    async def test_light_effect_repeats_and_stops_on_release(self):
+        helpers = fake_modules()
+        vol = helpers["voluptuous"]
+        vol.Schema = lambda value: value
+        vol.Required = vol.Optional = lambda name: name
+        vol.All = lambda *args: args
+        vol.Coerce = vol.Range = vol.In = vol.Length = lambda *args, **kwargs: None
+        registered, calls = {}, []
+
+        class Services:
+            def async_register(self, domain, name, handler, **kwargs):
+                registered[(domain, name)] = handler
+
+            async def async_call(self, domain, name, data, **kwargs):
+                calls.append((domain, name, data))
+
+        class EffectScript:
+            def __init__(self, hass, sequence, *args, **kwargs):
+                self.sequence = sequence
+
+            async def async_run(self, variables):
+                event = variables["button_press"]
+                data = self.sequence[0]["data"].copy()
+                for key, event_key in (
+                    ("source_id", "device_id"), ("button_id", "button_id"),
+                    ("hold_id", "hold_id"), ("repeat", "repeat_count"),
+                ):
+                    data[key] = event[event_key]
+                await registered[("button_press_controller", "light_effect")](
+                    types.SimpleNamespace(data=data)
+                )
+
+        light = types.SimpleNamespace(
+            state="on",
+            attributes={"supported_color_modes": ["hs"], "brightness": 100, "hs_color": [0, 100]},
+        )
+        self.hass.services = Services()
+        self.hass.states.get = lambda entity: (
+            light if entity == "light.room" else types.SimpleNamespace(state=T0)
+        )
+        helpers["homeassistant.helpers.script"].Script = EffectScript
+        effect = self.adapter.ActionDispatcher.dispatch.__globals__["predefined_actions"](
+            "light", "light.room", "color_wheel",
+            {"effect_brightness_step": -10, "steps": 4},
+        )
+        self.entry.options = {
+            "action_bindings": {"event.one": {"long_press_repeat": effect}},
+        }
+        with patch.dict(sys.modules, helpers):
+            self.adapter.register_light_effect(self.hass)
+            await self.adapter.async_setup_entry(self.hass, self.entry)
+        self.controller = self.hass.data["button_press_controller"]["test"]
+        self.controller.buttons["event.one"].settings = self.adapter.Settings(
+            mode="until_release", interval=0.1, timeout=5
+        )
+        self.change("event.one", T0, T1, "long_press")
+        await asyncio.sleep(0.35)
+        self.change("event.one", T1, T2, "long_release")
+        await self.settle()
+        count = len(calls)
+        await asyncio.sleep(0.3)
+        self.assertGreaterEqual(count, 2)
+        self.assertEqual(len(calls), count)
+        self.assertEqual(calls[0][:2], ("light", "turn_on"))
+        self.assertEqual(calls[0][2]["hs_color"], (90, 100))
+        self.assertGreater(calls[0][2]["brightness"], calls[1][2]["brightness"])
+
 
 class PredefinedActionTests(unittest.TestCase):
     def test_compile_light_switch_scene_script(self):

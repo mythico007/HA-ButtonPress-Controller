@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from functools import partial
+from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -50,6 +51,7 @@ from .const import (
     SOURCE_ZHA,
     TRIGGER_EVENTS,
 )
+from .light_effect import register_light_effect
 from .lovelace_resource import get_resource_manager
 
 SIGNAL_UPDATE = f"{DOMAIN}_update"
@@ -67,6 +69,7 @@ class Controller:
         self.hass = hass
         self.entry = entry
         self.sequence = 0
+        self._hold_ids: dict[str, str] = {}
         self.buttons: dict[str, Button] = {}
         self._unsubscribers = []
         self.source = entry.data.get(CONF_SOURCE, SOURCE_ENTITY)
@@ -145,7 +148,12 @@ class Controller:
         if self.publish_events:
             self.hass.bus.async_fire(EVENT_TYPE, event_data)
         if self.operating_mode == MODE_MANAGED and self._active:
-            self.dispatcher.dispatch(entity_id, event_type, event_data)
+            if event_type == "long_press_start":
+                self._hold_ids[entity_id] = uuid4().hex
+            action_data = dict(event_data)
+            if event_type == "long_press_repeat":
+                action_data["hold_id"] = self._hold_ids.get(entity_id)
+            self.dispatcher.dispatch(entity_id, event_type, action_data)
 
     def pending_tasks(self, button_id: str) -> list[asyncio.Task]:
         """Unfinished action tasks of a button, used to pace long-press repeats."""
@@ -449,6 +457,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         ]
     )
     async_register_command(hass, subscribe)
+    register_light_effect(hass)
     return True
 
 

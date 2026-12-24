@@ -12,6 +12,7 @@ import logging
 from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any
+from uuid import uuid4
 
 from .const import ACTION_GESTURES, DOMAIN
 
@@ -26,7 +27,11 @@ LIGHT_PREDEFINED = (
     "increase_brightness",
     "decrease_brightness",
     "set_color_temp",
+    "color_wheel",
+    "rgb_gradient",
+    "temperature_gradient",
 )
+LIGHT_EFFECTS = ("color_wheel", "rgb_gradient", "temperature_gradient")
 SWITCH_PREDEFINED = ("turn_on", "turn_off", "toggle")
 PREDEFINED_KINDS = ("none", "light", "switch", "scene", "script")
 
@@ -41,6 +46,13 @@ def light_parameters(action: str) -> tuple[str, ...]:
         "increase_brightness": ("brightness_step", "transition"),
         "decrease_brightness": ("brightness_step", "transition"),
         "set_color_temp": ("color_temp_kelvin", "transition"),
+        "color_wheel": ("effect_brightness_step", "steps", "transition"),
+        "rgb_gradient": (
+            "effect_brightness_step", "steps", "start_color", "end_color", "transition"
+        ),
+        "temperature_gradient": (
+            "effect_brightness_step", "steps", "start_kelvin", "end_kelvin", "transition"
+        ),
     }[action]
 
 
@@ -60,6 +72,28 @@ def predefined_actions(
         return [{"action": f"switch.{action}", "target": target}]
     if kind != "light" or action not in LIGHT_PREDEFINED:
         raise ValueError(f"Unsupported predefined action: {kind}/{action}")
+    if action in LIGHT_EFFECTS:
+        effect_params = dict(params)
+        effect_params["brightness_step"] = effect_params.pop("effect_brightness_step")
+        return [
+            {
+                "action": f"{DOMAIN}.light_effect",
+                "data": {
+                    "entity_id": entity_id,
+                    "source_id": "{{ button_press.device_id }}",
+                    "button_id": "{{ button_press.button_id }}",
+                    "hold_id": "{{ button_press.hold_id }}",
+                    "repeat": "{{ button_press.repeat_count }}",
+                    "effect_id": uuid4().hex,
+                    "mode": {
+                        "color_wheel": "wheel",
+                        "rgb_gradient": "rgb",
+                        "temperature_gradient": "temperature",
+                    }[action],
+                    **effect_params,
+                },
+            }
+        ]
     data: dict[str, Any] = {}
     service = action
     if action in ("set_brightness", "increase_brightness", "decrease_brightness"):

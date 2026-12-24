@@ -108,7 +108,8 @@
       "predefined_params": {
         "title": "Lichtparameter",
         "description": "Es werden nur die für die Aktion relevanten Parameter angezeigt. Das Licht muss sie unterstützen.",
-        "data": {"brightness_pct": "Helligkeit (%)", "brightness_step": "Helligkeitsschritt (%)", "color_temp_kelvin": "Farbtemperatur (K)", "transition": "Übergang (Sekunden)"}
+        "data": {"brightness_pct": "Helligkeit (%)", "brightness_step": "Helligkeitsschritt (%)", "effect_brightness_step": "Helligkeitsschritt (%; negativ zum Dimmen)", "color_temp_kelvin": "Farbtemperatur (K)", "steps": "Farbschritte pro Abschnitt", "start_color": "Erste RGB-Farbe", "end_color": "Zweite RGB-Farbe", "start_kelvin": "Erste Farbtemperatur (K)", "end_kelvin": "Zweite Farbtemperatur (K)", "transition": "Übergang (Sekunden)"},
+        "data_description": {"effect_brightness_step": "Bei jeder Wiederholung um diesen Prozentwert heller oder dunkler; 0 ist nicht erlaubt.", "steps": "Anzahl Wiederholungen für einen Farbkreis oder für jeden Abschnitt des Verlaufs. Der Verlauf startet beim aktuellen Lichtzustand, erreicht zuerst den ersten und dann den zweiten Farbwert.", "start_color": "Kein Schwarz auswählen.", "end_color": "Eine andere Farbe als die erste auswählen; kein Schwarz.", "start_kelvin": "Innerhalb des vom Licht unterstützten Bereichs.", "end_kelvin": "Innerhalb des unterstützten Bereichs und verschieden vom ersten Wert."}
       }
     },
     "error": {
@@ -118,6 +119,9 @@
       "invalid_operation": "Einen gültigen Vorgang auswählen.",
       "invalid_action_kind": "Eine gültige Art der Aktion auswählen.",
       "parameter_required": "Alle erforderlichen Parameter eingeben.",
+      "effect_repeat_only": "Dieser Lichteffekt ist nur für Wiederholung beim Halten verfügbar.",
+      "unsupported_light_effect": "Das Licht unterstützt den gewählten Farbmodus nicht.",
+      "invalid_effect_parameters": "Helligkeitsschritt, Farbschritte, unterstützte Farben und Übergang prüfen.",
       "invalid_mode": "Einen gültigen Betriebsmodus auswählen.",
       "nothing_enabled": "Der Modus „Nur Ereignisse“ erfordert die Ereignisveröffentlichung.",
       "select_button": "Eine Taste auswählen oder die Tastenerkennung aktivieren.",
@@ -129,13 +133,19 @@
       "invalid_actions": "Eine gültige Home-Assistant-Aktionsfolge eingeben."
     }
   },
+  "services": {
+    "light_effect": {
+      "name": "Licht-Wiederholungseffekt",
+      "description": "Interne Aktion aus der Konfiguration des Licht-Wiederholungseffekts."
+    }
+  },
   "selector": {
     "source": {"options": {"entity": "Ereignisentitäten (Matter, Zigbee2MQTT, …)", "trigger": "Home-Assistant-Trigger", "zha_event": "ZHA-Ereignisse (zha_event)", "zwave_js_event": "Z-Wave JS Central Scene"}},
     "gesture": {"options": {"single_press": "Einfacher Tastendruck", "double_press": "Doppelter Tastendruck", "triple_press": "Dreifacher Tastendruck", "long_press_start": "Langer Tastendruck (Aktion vor dem Halten)", "long_press_repeat": "Wiederholung beim Halten", "long_press_end": "Loslassen (Aktion nach dem Halten)"}},
     "assignment_operation": {"options": {"none": "Beibehalten", "reset": "Alle Belegungen zurücksetzen", "copy_from": "Von anderer Taste kopieren"}},
     "operating_mode": {"options": {"managed_actions": "Verwaltete Aktionen", "event_only": "Nur Ereignisse"}},
     "predefined_kind": {"options": {"none": "Keine (entfernen)", "light": "Licht", "switch": "Schalter", "scene": "Szene aktivieren", "script": "Skript ausführen"}},
-    "predefined_action": {"options": {"turn_on": "Einschalten", "turn_off": "Ausschalten", "toggle": "Umschalten", "set_brightness": "Helligkeit setzen", "increase_brightness": "Helligkeit erhöhen", "decrease_brightness": "Helligkeit verringern", "set_color_temp": "Farbtemperatur setzen"}},
+    "predefined_action": {"options": {"turn_on": "Einschalten", "turn_off": "Ausschalten", "toggle": "Umschalten", "set_brightness": "Helligkeit setzen", "increase_brightness": "Helligkeit erhöhen", "decrease_brightness": "Helligkeit verringern", "set_color_temp": "Farbtemperatur setzen", "color_wheel": "Dimmen und Farbkreis", "rgb_gradient": "Dimmen und RGB-Farbverlauf", "temperature_gradient": "Dimmen und Farbtemperaturverlauf"}},
     "repeat_mode": {
       "options": {
         "fixed": "Feste Anzahl",

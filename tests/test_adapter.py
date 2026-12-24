@@ -154,6 +154,18 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller.diagnostics()["buttons"]["event.two"]["number"], 2)
         self.assertTrue(self.hass.notifications)
 
+    async def test_hold_identity_is_private_and_changes_for_each_hold(self):
+        controller = self.hass.data["button_press_controller"]["test"]
+        captured = []
+        controller.dispatcher.dispatch = lambda button, gesture, data: captured.append(data)
+        controller.emit("event.one", "long_press_start", 0)
+        controller.emit("event.one", "long_press_repeat", 1)
+        first = captured[-1]["hold_id"]
+        self.assertNotIn("hold_id", self.bus.events[-1][1])
+        controller.emit("event.one", "long_press_start", 0)
+        controller.emit("event.one", "long_press_repeat", 1)
+        self.assertNotEqual(first, captured[-1]["hold_id"])
+
     async def test_live_notifications_on_timeout(self):
         controller = self.hass.data["button_press_controller"]["test"]
         button = controller.buttons["event.one"]
