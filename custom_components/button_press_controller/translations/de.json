@@ -102,8 +102,13 @@
       },
       "predefined_target": {
         "title": "Ziel auswählen",
-        "description": "Die Entität und bei Lichtern und Schaltern die Aktion auswählen.",
+        "description": "Die Entität und gegebenenfalls die Aktion auswählen.",
         "data": {"entity_id": "Entität", "action": "Aktion"}
+      },
+      "predefined_light_action": {
+        "title": "Lichtaktion auswählen",
+        "description": "Nur Lichteffekte für die gemeldeten Fähigkeiten des ausgewählten Lichts werden angeboten. Fehlen Effekte, das Licht einschalten und seine unterstützten Farbmodi prüfen.",
+        "data": {"action": "Aktion"}
       },
       "predefined_params": {
         "title": "Lichtparameter",

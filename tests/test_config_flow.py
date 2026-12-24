@@ -88,6 +88,7 @@ def load_flow():
         "TriggerSelector",
     ):
         setattr(selectors, name, lambda *args, **kwargs: object())
+    selectors.SelectSelector = lambda config: types.SimpleNamespace(config=config)
     selectors.SelectSelectorConfig = lambda **kwargs: kwargs
     selectors.EntitySelectorConfig = lambda **kwargs: kwargs
     selectors.SelectSelectorMode = types.SimpleNamespace(
@@ -329,7 +330,11 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["errors"]["base"], "invalid_entity")
         result = await flow.async_step_predefined_target(
-            {"entity_id": "light.room", "action": "increase_brightness"}
+            {"entity_id": "light.room"}
+        )
+        self.assertEqual(result["step_id"], "predefined_light_action")
+        result = await flow.async_step_predefined_light_action(
+            {"action": "increase_brightness"}
         )
         self.assertEqual(result["step_id"], "predefined_params")
         self.assertEqual(set(result["data_schema"]), {"brightness_step", "transition"})
@@ -374,8 +379,10 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["errors"]["base"], "effect_repeat_only")
         await flow.async_step_predefined({"gesture": "long_press_repeat", "kind": "light"})
-        result = await flow.async_step_predefined_target(
-            {"entity_id": "light.room", "action": "rgb_gradient"}
+        result = await flow.async_step_predefined_target({"entity_id": "light.room"})
+        self.assertEqual(result["step_id"], "predefined_light_action")
+        result = await flow.async_step_predefined_light_action(
+            {"action": "rgb_gradient"}
         )
         self.assertEqual(result["step_id"], "predefined_params")
         result = await flow.async_step_predefined_params(
@@ -394,19 +401,90 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["data"]["mode"], "rgb")
         self.assertEqual(saved["data"]["brightness_step"], -5)
         self.assertEqual(saved["data"]["repeat"], "{{ button_press.repeat_count }}")
+        await flow.async_step_predefined_target({"entity_id": "light.room"})
         light.attributes["supported_color_modes"] = ["color_temp"]
-        result = await flow.async_step_predefined_target(
-            {"entity_id": "light.room", "action": "rgb_gradient"}
+        result = await flow.async_step_predefined_light_action(
+            {"action": "rgb_gradient"}
         )
         self.assertEqual(result["errors"]["base"], "unsupported_light_effect")
-        result = await flow.async_step_predefined_target(
-            {"entity_id": "light.room", "action": "temperature_gradient"}
+        result = await flow.async_step_predefined_light_action(
+            {"action": "temperature_gradient"}
         )
         self.assertEqual(result["step_id"], "predefined_params")
+        light.attributes["supported_color_modes"] = ["rgb"]
+        result = await flow.async_step_predefined_params(
+            {"effect_brightness_step": 5, "steps": 4, "start_kelvin": 2500, "end_kelvin": 6000}
+        )
+        self.assertEqual(result["errors"]["base"], "unsupported_light_effect")
+        light.attributes["supported_color_modes"] = ["color_temp"]
         result = await flow.async_step_predefined_params(
             {"effect_brightness_step": 5, "steps": 4, "start_kelvin": 1900, "end_kelvin": 6000}
         )
         self.assertEqual(result["errors"]["base"], "invalid_effect_parameters")
+
+    async def test_repeat_light_actions_filter_on_reported_color_modes(self):
+        basic = {
+            "turn_on", "turn_off", "toggle", "set_brightness",
+            "increase_brightness", "decrease_brightness", "set_color_temp",
+        }
+        cases = (
+            (["rgb"], {"color_wheel", "rgb_gradient"}),
+            (["hs"], {"color_wheel", "rgb_gradient"}),
+            (["xy"], {"color_wheel", "rgb_gradient"}),
+            (["rgbw"], {"color_wheel", "rgb_gradient"}),
+            (["rgbww"], {"color_wheel", "rgb_gradient"}),
+            (["color_temp"], {"temperature_gradient"}),
+            (["rgb", "color_temp"], {"color_wheel", "rgb_gradient", "temperature_gradient"}),
+            (["brightness"], set()),
+            ([], set()),
+        )
+        for modes, effects in cases:
+            with self.subTest(modes=modes):
+                flow = self.predefined_flow()
+                light = types.SimpleNamespace(attributes={"supported_color_modes": modes})
+                flow.hass.states.get = lambda entity: light if entity == "light.room" else None
+                result = await flow.async_step_predefined(
+                    {"gesture": "long_press_repeat", "kind": "light"}
+                )
+                self.assertEqual(set(result["data_schema"]), {"entity_id"})
+                result = await flow.async_step_predefined_target({"entity_id": "light.room"})
+                self.assertEqual(result["step_id"], "predefined_light_action")
+                self.assertEqual(
+                    set(result["data_schema"]["action"].config["options"]), basic | effects
+                )
+
+        flow = self.predefined_flow()
+        light = types.SimpleNamespace(state="unavailable", attributes={})
+        flow.hass.states.get = lambda entity: light if entity == "light.room" else None
+        await flow.async_step_predefined({"gesture": "long_press_repeat", "kind": "light"})
+        result = await flow.async_step_predefined_target({"entity_id": "light.room"})
+        self.assertEqual(set(result["data_schema"]["action"].config["options"]), basic)
+        flow.hass.states.get = lambda entity: None
+        result = await flow.async_step_predefined_light_action({"action": "toggle"})
+        self.assertEqual(result["errors"]["base"], "invalid_entity")
+
+    async def test_repeat_light_action_validates_and_saves_simple_action(self):
+        flow = self.predefined_flow()
+        await flow.async_step_predefined({"gesture": "long_press_repeat", "kind": "light"})
+        await flow.async_step_predefined_target({"entity_id": "light.room"})
+        result = await flow.async_step_predefined_light_action({"action": "unknown"})
+        self.assertEqual(result["errors"]["base"], "invalid_light_action")
+        result = await flow.async_step_predefined_light_action({"action": "toggle"})
+        self.assertEqual(
+            result["data"]["action_bindings"]["event.one"]["long_press_repeat"],
+            [{"action": "light.toggle", "target": {"entity_id": "light.room"}}],
+        )
+
+    async def test_other_gestures_do_not_offer_repeat_effects(self):
+        for gesture in ("single_press", "double_press", "triple_press", "long_press_start", "long_press_end"):
+            with self.subTest(gesture=gesture):
+                flow = self.predefined_flow()
+                result = await flow.async_step_predefined({"gesture": gesture, "kind": "light"})
+                self.assertEqual(result["step_id"], "predefined_target")
+                options = result["data_schema"]["action"].config["options"]
+                self.assertNotIn("color_wheel", options)
+                self.assertNotIn("rgb_gradient", options)
+                self.assertNotIn("temperature_gradient", options)
 
     async def test_assignments_can_be_copied_and_reset(self):
         flow = self.predefined_flow(

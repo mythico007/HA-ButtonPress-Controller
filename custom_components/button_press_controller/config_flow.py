@@ -898,14 +898,13 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                 or self.hass.states.get(entity_id) is None
             ):
                 errors["base"] = "invalid_entity"
+            elif kind == "light" and self._gesture == "long_press_repeat":
+                self._entity_id = entity_id
+                return await self.async_step_predefined_light_action()
             elif kind in valid_actions and action not in valid_actions[kind]:
                 errors["base"] = "invalid_light_action"
             elif action in LIGHT_EFFECTS and self._gesture != "long_press_repeat":
                 errors["base"] = "effect_repeat_only"
-            elif action in LIGHT_EFFECTS and not _supports_light_effect(
-                self.hass.states.get(entity_id), action
-            ):
-                errors["base"] = "unsupported_light_effect"
             else:
                 self._entity_id, self._action = entity_id, action
                 if kind == "light" and light_parameters(action):
@@ -921,15 +920,13 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
                 selector.EntitySelectorConfig(domain=kind)
             )
         }
-        if kind in ("light", "switch"):
+        if kind in ("light", "switch") and not (
+            kind == "light" and self._gesture == "long_press_repeat"
+        ):
             actions = SWITCH_PREDEFINED
             if kind == "light":
-                actions = (
-                    LIGHT_PREDEFINED
-                    if self._gesture == "long_press_repeat"
-                    else tuple(
-                        item for item in LIGHT_PREDEFINED if item not in LIGHT_EFFECTS
-                    )
+                actions = tuple(
+                    item for item in LIGHT_PREDEFINED if item not in LIGHT_EFFECTS
                 )
             fields[vol.Required(CONF_ACTION)] = selector.SelectSelector(
                 selector.SelectSelectorConfig(
@@ -942,6 +939,51 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
             step_id="predefined_target",
             errors=errors,
             data_schema=vol.Schema(fields),
+        )
+
+    async def async_step_predefined_light_action(
+        self, user_input: dict[str, Any] | None = None
+    ):
+        """Offer repeat actions supported by the previously selected light."""
+        state = self.hass.states.get(self._entity_id)
+        actions = [
+            action
+            for action in LIGHT_PREDEFINED
+            if action not in LIGHT_EFFECTS or _supports_light_effect(state, action)
+        ]
+        errors = {}
+        if user_input is not None:
+            action = user_input.get(CONF_ACTION)
+            if state is None:
+                errors["base"] = "invalid_entity"
+            elif action not in LIGHT_PREDEFINED:
+                errors["base"] = "invalid_light_action"
+            elif action not in actions:
+                errors["base"] = "unsupported_light_effect"
+            else:
+                self._action = action
+                if light_parameters(action):
+                    return await self.async_step_predefined_params()
+                return self.async_create_entry(
+                    title="",
+                    data=self._store_actions(
+                        predefined_actions("light", self._entity_id, action)
+                    ),
+                )
+        return self.async_show_form(
+            step_id="predefined_light_action",
+            errors=errors,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ACTION): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=actions,
+                            translation_key="predefined_action",
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
         )
 
     async def async_step_predefined_params(
@@ -979,10 +1021,17 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
         errors = {}
         if user_input is not None:
             params = {key: user_input[key] for key in relevant if key in user_input}
+            state = self.hass.states.get(self._entity_id)
             if any(key in required and key not in params for key in relevant):
                 errors["base"] = "parameter_required"
+            elif self._action in LIGHT_EFFECTS and state is None:
+                errors["base"] = "invalid_entity"
+            elif self._action in LIGHT_EFFECTS and not _supports_light_effect(
+                state, self._action
+            ):
+                errors["base"] = "unsupported_light_effect"
             elif self._action in LIGHT_EFFECTS and not _valid_effect_params(
-                self.hass.states.get(self._entity_id), self._action, params
+                state, self._action, params
             ):
                 errors["base"] = "invalid_effect_parameters"
             else:

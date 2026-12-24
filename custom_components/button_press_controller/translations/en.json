@@ -102,8 +102,13 @@
       },
       "predefined_target": {
         "title": "Select target",
-        "description": "Choose the entity and, for lights and switches, the action.",
+        "description": "Choose the entity and, where requested, the action.",
         "data": {"entity_id": "Entity", "action": "Action"}
+      },
+      "predefined_light_action": {
+        "title": "Choose light action",
+        "description": "Only light effects supported by the selected light's reported capabilities are offered. If effects are missing, turn on the light and check its supported color modes.",
+        "data": {"action": "Action"}
       },
       "predefined_params": {
         "title": "Light parameters",

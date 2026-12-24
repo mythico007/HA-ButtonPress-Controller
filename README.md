@@ -6,7 +6,7 @@ An experimental Home Assistant custom integration for buttons and switches alrea
 
 Home Assistant 2025.5 or later and an existing event source are required. Matter is not required. This is the target API version; the integration has **not yet been validated on a real Home Assistant installation**.
 
-Copy `custom_components/button_press_controller` to `config/custom_components/button_press_controller` and restart Home Assistant. Alternatively, add `https://github.com/mythico007/HA-ButtonPress-Controller` to HACS as a custom repository in the **Integration** category and install it. Under **Settings → Devices & services → Add integration**, select **Button Press Controller** and an existing device. One integration entry is allowed per registered device. For triggers without an associated registered device, leave the device field empty and enter a name instead.
+Copy `custom_components/button_press_controller` to `config/custom_components/button_press_controller` and restart Home Assistant. Alternatively, add `https://github.com/mythico007/HA-ButtonPress-Controller` to HACS as a custom repository in the **Integration** category and install it. To update an existing HACS installation, update the repository information, select **Redownload** and restart Home Assistant; updating information alone does not download the code. Under **Settings → Devices & services → Add integration**, select **Button Press Controller** and an existing device. One integration entry is allowed per registered device. For triggers without an associated registered device, leave the device field empty and enter a name instead.
 
 Choose the event source:
 
@@ -52,7 +52,7 @@ Limitations of native option flows: forms cannot change fields dynamically, so e
 
 #### Dimming and changing color while holding
 
-Select **Long-press repeat**, **Light**, and one of **Dim and cycle colors**, **Dim and transition between RGB colors**, or **Dim and transition between color temperatures**. Select the light, a signed brightness step (negative dims, positive brightens), and the number of color steps per segment. For a gradient, select two RGB colors or two supported Kelvin temperatures. The optional transition is sent to the light on each step. Set the button's repeat interval and limit separately.
+Select **Long-press repeat** and **Light**, then select the light. The next step offers **Dim and cycle colors**, **Dim and transition between RGB colors**, and/or **Dim and transition between color temperatures** according to the light's reported supported color modes. If an expected effect is missing, turn the light on and check its reported capabilities. Select an effect, a signed brightness step (negative dims, positive brightens), and the number of color steps per segment. For a gradient, select two RGB colors or two supported Kelvin temperatures. The optional transition is sent to the light on each step. Set the button's repeat interval and limit separately.
 
 The effect starts from the light's current state on the first executed repetition. A gradient moves to the first configured color, then to the second, and remains there; each segment takes the configured number of repetitions. If the light already has the first color, it moves directly toward the second. The color wheel advances one full rotation in the configured number of steps and wraps around. Brightness changes on every repetition, bounded to the light's nonzero Home Assistant brightness range (1–255), without switching the light off.
 
