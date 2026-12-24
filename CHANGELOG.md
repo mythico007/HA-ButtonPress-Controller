@@ -7,6 +7,8 @@
 
 ### Changed
 - Select the light before the action for long-press repetition so only compatible light effects are offered.
+- Prefill the color-temperature gradient with the selected light's reported Kelvin limits when available.
+- Show editable numeric values alongside percentage sliders.
 
 ## 0.4.0
 

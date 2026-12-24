@@ -89,11 +89,14 @@ def load_flow():
     ):
         setattr(selectors, name, lambda *args, **kwargs: object())
     selectors.SelectSelector = lambda config: types.SimpleNamespace(config=config)
+    selectors.NumberSelector = lambda config: types.SimpleNamespace(config=config)
     selectors.SelectSelectorConfig = lambda **kwargs: kwargs
+    selectors.NumberSelectorConfig = lambda **kwargs: kwargs
     selectors.EntitySelectorConfig = lambda **kwargs: kwargs
     selectors.SelectSelectorMode = types.SimpleNamespace(
         DROPDOWN="dropdown", LIST="list"
     )
+    selectors.NumberSelectorMode = types.SimpleNamespace(SLIDER="slider")
     helpers.device_registry = device
     helpers.entity_registry = entity
     helpers.selector = selectors
@@ -349,6 +352,113 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
+
+    async def test_percentage_fields_use_slider_with_numeric_input(self):
+        flow = self.predefined_flow()
+        flow._entity_id = "light.room"
+        for action, field, minimum in (
+            ("set_brightness", "brightness_pct", 1),
+            ("increase_brightness", "brightness_step", 1),
+            ("decrease_brightness", "brightness_step", 1),
+            ("temperature_gradient", "effect_brightness_step", -100),
+        ):
+            with self.subTest(action=action):
+                flow._action = action
+                result = await flow.async_step_predefined_params()
+                selector = result["data_schema"][field][1]
+                self.assertEqual(
+                    selector.config,
+                    {
+                        "min": minimum,
+                        "max": 100,
+                        "step": 1,
+                        "unit_of_measurement": "%",
+                        "mode": "slider",
+                    },
+                )
+
+    async def test_kelvin_defaults_use_selected_light_limits(self):
+        flow = self.predefined_flow()
+        light = types.SimpleNamespace(
+            attributes={
+                "supported_color_modes": ["color_temp"],
+                "min_color_temp_kelvin": 2702,
+                "max_color_temp_kelvin": 6535,
+            }
+        )
+        flow.hass.states.get = lambda entity: light if entity == "light.room" else None
+        await flow.async_step_predefined({"gesture": "long_press_repeat", "kind": "light"})
+        await flow.async_step_predefined_target({"entity_id": "light.room"})
+        result = await flow.async_step_predefined_light_action(
+            {"action": "temperature_gradient"}
+        )
+        fields = {str(key): key for key in result["data_schema"]}
+        self.assertEqual(fields["start_kelvin"].metadata["default"], 2702)
+        self.assertEqual(fields["end_kelvin"].metadata["default"], 6535)
+
+        params = {
+            "effect_brightness_step": 0,
+            "steps": 17,
+            "start_kelvin": 3000,
+            "end_kelvin": 6100,
+            "transition": 0,
+        }
+        result = await flow.async_step_predefined_params(params)
+        self.assertEqual(result["errors"]["base"], "invalid_effect_parameters")
+        fields = {str(key): key for key in result["data_schema"]}
+        for key, value in params.items():
+            self.assertEqual(fields[key].metadata["default"], value)
+
+        params["effect_brightness_step"] = -7
+        result = await flow.async_step_predefined_params(params)
+        saved = result["data"]["action_bindings"]["event.one"]["long_press_repeat"][0]
+        self.assertEqual(saved["data"]["start_kelvin"], 3000)
+        self.assertEqual(saved["data"]["end_kelvin"], 6100)
+        self.assertEqual(saved["data"]["brightness_step"], -7)
+
+    async def test_kelvin_defaults_ignore_missing_or_invalid_limits(self):
+        flow = self.predefined_flow()
+        flow._entity_id = "light.room"
+        flow._action = "temperature_gradient"
+        cases = (
+            ({"min_color_temp_kelvin": 2702.0, "max_color_temp_kelvin": 6535.0},
+             {"start_kelvin": 2702, "end_kelvin": 6535}),
+            ({}, {}),
+            ({"min_color_temp_kelvin": 2702}, {"start_kelvin": 2702}),
+            ({"max_color_temp_kelvin": 6535}, {"end_kelvin": 6535}),
+            ({"min_color_temp_kelvin": True, "max_color_temp_kelvin": "6500"}, {}),
+            ({"min_color_temp_kelvin": 2700.5, "max_color_temp_kelvin": None}, {}),
+            ({"min_color_temp_kelvin": float("nan"), "max_color_temp_kelvin": float("inf")}, {}),
+            ({"min_color_temp_kelvin": 999, "max_color_temp_kelvin": 100001}, {}),
+            ({"min_color_temp_kelvin": 6500, "max_color_temp_kelvin": 2700}, {}),
+            ({"min_color_temp_kelvin": 3000, "max_color_temp_kelvin": 3000}, {}),
+        )
+        for attrs, expected in cases:
+            with self.subTest(attrs=attrs):
+                flow.hass.states.get = lambda entity: types.SimpleNamespace(attributes=attrs)
+                result = await flow.async_step_predefined_params()
+                fields = {str(key): key for key in result["data_schema"]}
+                actual = {
+                    key: fields[key].metadata["default"]
+                    for key in ("start_kelvin", "end_kelvin")
+                    if "default" in fields[key].metadata
+                }
+                self.assertEqual(actual, expected)
+                if len(expected) == 2:
+                    self.assertEqual(result["errors"], {})
+                else:
+                    self.assertEqual(result["errors"]["base"], "invalid_temperature_limits")
+        flow.hass.states.get = lambda entity: None
+        result = await flow.async_step_predefined_params()
+        fields = {str(key): key for key in result["data_schema"]}
+        self.assertNotIn("default", fields["start_kelvin"].metadata)
+        self.assertNotIn("default", fields["end_kelvin"].metadata)
+        self.assertEqual(result["errors"]["base"], "invalid_temperature_limits")
+        flow.hass.states.get = lambda entity: types.SimpleNamespace(attributes=None)
+        result = await flow.async_step_predefined_params()
+        fields = {str(key): key for key in result["data_schema"]}
+        self.assertNotIn("default", fields["start_kelvin"].metadata)
+        self.assertNotIn("default", fields["end_kelvin"].metadata)
 
     async def test_predefined_requires_confirmation_before_overwriting(self):
         flow = self.predefined_flow({"event.one": {"double_press": [{"x": 1}]}})

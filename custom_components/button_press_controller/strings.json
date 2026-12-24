@@ -126,6 +126,7 @@
       "parameter_required": "Enter all required parameters.",
       "effect_repeat_only": "This light effect is only available for long-press repeat.",
       "unsupported_light_effect": "The light does not support the selected color mode.",
+      "invalid_temperature_limits": "The light does not report usable whole-number Kelvin limits for automatic defaults. Check its supported range.",
       "invalid_effect_parameters": "Check the brightness step, color steps, supported colors, and transition.",
       "invalid_mode": "Select a valid operating mode.",
       "nothing_enabled": "Event Only mode requires event publication.",

@@ -991,12 +991,26 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
     ):
         """Show only the parameters that are relevant for the chosen light action."""
         relevant = light_parameters(self._action)
+
+        def percent_selector(minimum: int):
+            return vol.All(
+                vol.Coerce(int),
+                selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=minimum,
+                        max=100,
+                        step=1,
+                        unit_of_measurement="%",
+                        mode=selector.NumberSelectorMode.SLIDER,
+                    )
+                ),
+                vol.Coerce(int),
+            )
+
         validators = {
-            "brightness_pct": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
-            "brightness_step": vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
-            "effect_brightness_step": vol.All(
-                vol.Coerce(int), vol.Range(min=-100, max=100)
-            ),
+            "brightness_pct": percent_selector(1),
+            "brightness_step": percent_selector(1),
+            "effect_brightness_step": percent_selector(-100),
             "color_temp_kelvin": vol.All(
                 vol.Coerce(int), vol.Range(min=1000, max=100000)
             ),
@@ -1049,6 +1063,34 @@ class ButtonPressOptionsFlow(config_entries.OptionsFlow):
             "brightness_pct": 100,
             "steps": 10,
         }
+        if self._action == "temperature_gradient":
+            state = self.hass.states.get(self._entity_id)
+            attrs = getattr(state, "attributes", None) or {}
+            limits = {
+                "start_kelvin": attrs.get("min_color_temp_kelvin"),
+                "end_kelvin": attrs.get("max_color_temp_kelvin"),
+            }
+            valid_limits = {
+                key: int(value)
+                for key, value in limits.items()
+                if isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and 1000 <= value <= 100000
+                and value == int(value)
+            }
+            if len(valid_limits) < 2 or (
+                valid_limits["start_kelvin"] < valid_limits["end_kelvin"]
+            ):
+                defaults.update(valid_limits)
+            if (
+                len(valid_limits) != 2
+                or valid_limits["start_kelvin"] >= valid_limits["end_kelvin"]
+            ) and not errors:
+                errors["base"] = "invalid_temperature_limits"
+        if user_input is not None:
+            defaults.update(
+                {key: user_input[key] for key in relevant if key in user_input}
+            )
         fields = {}
         for key in relevant:
             marker = vol.Required if key in required else vol.Optional

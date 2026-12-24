@@ -126,6 +126,7 @@
       "parameter_required": "Alle erforderlichen Parameter eingeben.",
       "effect_repeat_only": "Dieser Lichteffekt ist nur für Wiederholung beim Halten verfügbar.",
       "unsupported_light_effect": "Das Licht unterstützt den gewählten Farbmodus nicht.",
+      "invalid_temperature_limits": "Das Licht meldet keine verwendbaren ganzzahligen Kelvin-Grenzen für die automatische Vorbelegung. Den unterstützten Bereich prüfen.",
       "invalid_effect_parameters": "Helligkeitsschritt, Farbschritte, unterstützte Farben und Übergang prüfen.",
       "invalid_mode": "Einen gültigen Betriebsmodus auswählen.",
       "nothing_enabled": "Der Modus „Nur Ereignisse“ erfordert die Ereignisveröffentlichung.",
