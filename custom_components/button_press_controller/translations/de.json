@@ -131,7 +131,7 @@
   },
   "selector": {
     "source": {"options": {"entity": "Ereignisentitäten (Matter, Zigbee2MQTT, …)", "trigger": "Home-Assistant-Trigger", "zha_event": "ZHA-Ereignisse (zha_event)", "zwave_js_event": "Z-Wave JS Central Scene"}},
-    "gesture": {"options": {"single_press": "Einfacher Tastendruck", "double_press": "Doppelter Tastendruck", "triple_press": "Dreifacher Tastendruck", "long_press_start": "Langer Tastendruck", "long_press_repeat": "Wiederholung beim Halten", "long_press_end": "Loslassen"}},
+    "gesture": {"options": {"single_press": "Einfacher Tastendruck", "double_press": "Doppelter Tastendruck", "triple_press": "Dreifacher Tastendruck", "long_press_start": "Langer Tastendruck (Aktion vor dem Halten)", "long_press_repeat": "Wiederholung beim Halten", "long_press_end": "Loslassen (Aktion nach dem Halten)"}},
     "assignment_operation": {"options": {"none": "Beibehalten", "reset": "Alle Belegungen zurücksetzen", "copy_from": "Von anderer Taste kopieren"}},
     "operating_mode": {"options": {"managed_actions": "Verwaltete Aktionen", "event_only": "Nur Ereignisse"}},
     "predefined_kind": {"options": {"none": "Keine (entfernen)", "light": "Licht", "switch": "Schalter", "scene": "Szene aktivieren", "script": "Skript ausführen"}},
