@@ -72,12 +72,6 @@ Actions run through Home Assistant's script runner, in the configured order; a f
 
 Entries are migrated automatically. The former direct light control settings are converted into action sequences (for example `light.turn_on` with `brightness_step_pct` for dimming, also used for the long-press repeat). Existing action sequences are never overwritten by the conversion, and invalid legacy entries are dropped. Because direct light control no longer exists as a separate feature, its serialized per-light queue is replaced by the action runner described above.
 
-### Migrating from the previous name
-
-The former `matter_button_controller` domain is not migrated automatically. If the previous version is installed, first record its device and button settings, remove the old integration, and set up Button Press Controller again. Then remove the old integration folder and restart Home Assistant.
-
-Update existing automations to use the event type `button_press_controller_event` instead of `matter_button_controller_event`. For existing dashboards, replace the old resource with `/button_press_controller/button-press-controller-card.js` and change the card type from `custom:matter-button-controller-card` to `custom:button-press-controller-card`.
-
 ### Language
 
 The integration's configuration dialogs and the dashboard card follow the language selected in Home Assistant. English and German translations are provided; English is the fallback when a translation is unavailable. Additional languages require translations for both the integration dialogs and the card.
