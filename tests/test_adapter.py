@@ -54,6 +54,7 @@ def load_adapter():
         "homeassistant.const",
         "homeassistant.core",
         "homeassistant.helpers",
+        "homeassistant.helpers.config_validation",
         "homeassistant.helpers.dispatcher",
         "homeassistant.helpers.event",
     ):
@@ -62,6 +63,9 @@ def load_adapter():
     modules["homeassistant.const"].EVENT_HOMEASSISTANT_STOP = "homeassistant_stop"
     modules["homeassistant.core"].HomeAssistant = object
     modules["homeassistant.core"].callback = lambda f: f
+    modules["homeassistant.helpers.config_validation"].config_entry_only_config_schema = (
+        lambda domain: lambda config: config
+    )
     modules["homeassistant.helpers.dispatcher"].async_dispatcher_send = (
         lambda hass, signal: hass.notifications.append(signal)
     )

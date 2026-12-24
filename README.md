@@ -6,7 +6,7 @@ An experimental Home Assistant custom integration for buttons and switches alrea
 
 Home Assistant 2025.5 or later and an existing event source are required. Matter is not required. This is the target API version; the integration has **not yet been validated on a real Home Assistant installation**.
 
-Copy `custom_components/button_press_controller` to `config/custom_components/button_press_controller` and restart Home Assistant. Alternatively, once published, add `https://github.com/mythico007/HA-ButtonPress-Controller` to HACS as a custom repository in the **Integration** category and install it. Under **Settings → Devices & services → Add integration**, select **Button Press Controller** and an existing device. One integration entry is allowed per registered device. For triggers without an associated registered device, leave the device field empty and enter a name instead.
+Copy `custom_components/button_press_controller` to `config/custom_components/button_press_controller` and restart Home Assistant. Alternatively, add `https://github.com/mythico007/HA-ButtonPress-Controller` to HACS as a custom repository in the **Integration** category and install it. Under **Settings → Devices & services → Add integration**, select **Button Press Controller** and an existing device. One integration entry is allowed per registered device. For triggers without an associated registered device, leave the device field empty and enter a name instead.
 
 Choose the event source:
 
@@ -147,7 +147,9 @@ Alternatively, choose an event trigger with this event type and matching event d
 
 ## Preparing for publication
 
-The repository structure, `hacs.json`, brand icon, and local GitHub Actions workflow are prepared. Before publication, create the repository and its description on GitHub, run HACS and Hassfest checks on GitHub, and test with Home Assistant. Nothing has been published.
+This project remains experimental and is not published in the HACS default store. For future inclusion, follow the [HACS requirements](https://hacs.xyz/docs/publish/include/): ensure the HACS and Hassfest GitHub Actions pass without ignored checks, create a full GitHub release, and submit the integration to `hacs/default` for review. A release and inclusion in the default store are not required for installation as a custom repository.
+
+The bundled brand icon is supported by Home Assistant 2026.3 and later; older versions may display a placeholder. Testing on a real Home Assistant installation and with intended devices remains necessary before production use.
 
 ## License
 

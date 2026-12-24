@@ -10,6 +10,7 @@ from functools import partial
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event
 
@@ -52,6 +53,7 @@ from .const import (
 from .lovelace_resource import get_resource_manager
 
 SIGNAL_UPDATE = f"{DOMAIN}_update"
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 _LOGGER = logging.getLogger(__name__)
 _MAX_ACTION_TASKS = 64
 _DUPLICATE_WINDOW = 0.05

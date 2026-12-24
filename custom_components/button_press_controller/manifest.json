@@ -1,11 +1,12 @@
 {
   "domain": "button_press_controller",
   "name": "Button Press Controller",
-  "version": "0.4.0",
+  "categories": ["buttons_remotes"],
+  "codeowners": ["@mythico007"],
   "config_flow": true,
-  "documentation": "https://github.com/mythico007/HA-ButtonPress-Controller",
-  "issue_tracker": "https://github.com/mythico007/HA-ButtonPress-Controller/issues",
-  "iot_class": "calculated",
   "dependencies": ["diagnostics", "http", "websocket_api", "lovelace"],
-  "codeowners": ["@mythico007"]
+  "documentation": "https://github.com/mythico007/HA-ButtonPress-Controller",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/mythico007/HA-ButtonPress-Controller/issues",
+  "version": "0.4.0"
 }
